@@ -1,4 +1,4 @@
-// Drives a sketch in headless Chromium and captures stills and videos.
+// Drives a sketch in headless Chromium and captures stills, videos or frame series.
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildPage, ARTKIT_ROOT } from './page.js';
@@ -236,6 +236,7 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
 
     const sketchTime = () => status.time;
     const usesDone = /artkit\s*\.\s*done\s*\(/.test(source);
+    const usesCapture = /artkit\s*\.\s*capture\s*\(/.test(source);
 
     // --- modes ---------------------------------------------------------------
     let output;
@@ -279,6 +280,7 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
         if (cfg.at != null) {
           if (t >= cfg.at - 1e-9) reason = `t=${t.toFixed(2)}s`;
         } else if (status.done) reason = 'artkit.done()';
+        else if (status.captures.length) reason = 'artkit.capture()';
         else if (!usesDone && p5.count > 0 && p5.setupDone && p5.draws > 0 && !p5.looping) reason = 'noLoop()';
         else if (!usesDone && p5.count > 0 && p5.setupDone && p5.draws > 0) reason = 'first frame';
         else if (!usesDone && p5.count === 0) reason = 'first frame';
@@ -301,6 +303,41 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
       }
       count = 1;
       note(`captured at ${reason}`);
+    } else {
+      // custom: frames on demand (artkit.capture()) or on a timer
+      const end = cfg.duration ?? cfg.timeout;
+      const isVideo = VIDEO_FORMATS.includes(cfg.format);
+      output = outputPath(cfg, sketchPath, cwd, isVideo ? 'file' : 'dir');
+      sink = isVideo
+        ? videoSink(output, { format: cfg.format, fps: cfg.outFps ?? 10, crf: cfg.crf, transparent, loop: cfg.loop })
+        : sequenceSink(output, cfg.format);
+      if (cfg.trigger === 'manual' && !usesCapture) {
+        log('note: trigger is manual but the sketch never calls artkit.capture(); nothing will be saved. Use --every N for a timer.');
+      }
+      let next = cfg.start;
+      for (;;) {
+        await tick();
+        const t = sketchTime();
+        if (cfg.trigger === 'timer') {
+          if (t >= next - 1e-9) {
+            await sink.write(await capture(isVideo ? 'png' : cfg.format), isVideo ? undefined : `t${t.toFixed(2)}s`);
+            count++;
+            while (next <= t + 1e-9) next += cfg.every;
+          }
+        } else if (status.captures.length) {
+          const label = status.captures.find((l) => l != null);
+          await sink.write(await capture(isVideo ? 'png' : cfg.format), label);
+          count++;
+        }
+        progress.update(`t=${t.toFixed(1)}s/${end}s · ${count} captured`);
+        if (status.done || t >= end - 1e-9) break;
+      }
+      progress.clear();
+      await sink.close();
+      if (!count) {
+        if (sink.kind === 'sequence') fs.rmSync(output, { recursive: true, force: true });
+        throw new Error('No frames were captured.');
+      }
     }
     progress.clear();
     return { output, count, seconds: (Date.now() - started) / 1000, info };

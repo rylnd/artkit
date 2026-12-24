@@ -2,17 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import JSON5 from 'json5';
 
-export const MODES = ['still', 'animated'];
+export const MODES = ['still', 'animated', 'custom'];
 export const CANVASES = ['2d', 'webgl', 'svg'];
 export const VIDEO_FORMATS = ['mp4', 'webm', 'gif', 'mov'];
 export const IMAGE_FORMATS = ['png', 'jpg', 'webp'];
 export const FORMATS = {
   still: [...IMAGE_FORMATS, 'svg', 'pdf'],
   animated: [...VIDEO_FORMATS, 'png', 'jpg', 'webp'],
+  custom: [...IMAGE_FORMATS, 'svg', ...VIDEO_FORMATS],
 };
 
 export const DEFAULTS = {
-  mode: null, // inferred: still unless duration/frames/video format (animated)
+  mode: null, // inferred: still unless duration/frames/video format (animated) or trigger/every (custom)
   width: 1080,
   height: 1080,
   scale: 1,
@@ -21,7 +22,9 @@ export const DEFAULTS = {
   frames: null, // animated: alternative to duration
   start: 0, // seconds of sketch time to run before recording starts
   at: null, // still: capture at this sketch time instead of waiting for a signal
-  timeout: 60, // still: max seconds of sketch time to run
+  trigger: 'manual', // custom: manual (artkit.capture()) | timer
+  every: 1, // custom timer: seconds of sketch time between captures
+  timeout: 60, // still/custom: max seconds of sketch time to run
   canvas: '2d', // 2d | webgl | svg
   format: null,
   background: 'white', // CSS color or 'transparent'
@@ -34,13 +37,14 @@ export const DEFAULTS = {
   out: null,
   quality: 92, // jpg/webp quality
   crf: null, // mp4/webm quality (lower = better)
+  outFps: null, // custom → video: playback fps of the captured frames
   loop: true, // gif: loop forever
   holdTimeout: 30, // real seconds to wait on held clock / network before failing
   keepGoing: false, // don't abort on uncaught page errors
   fast: false, // animated video: JPEG frames into the encoder instead of PNG
 };
 
-const NUMBER_KEYS = ['width', 'height', 'scale', 'fps', 'duration', 'frames', 'start', 'at', 'timeout', 'quality', 'crf', 'holdTimeout'];
+const NUMBER_KEYS = ['width', 'height', 'scale', 'fps', 'duration', 'frames', 'start', 'at', 'every', 'timeout', 'quality', 'crf', 'outFps', 'holdTimeout'];
 
 /** Reads a leading `/* @artkit { ... } *\/` block (JSON5) from a sketch file. */
 export function readHeader(source) {
@@ -103,12 +107,14 @@ export function resolveConfig({ sketchPath, source, configFile, flags }) {
     if (libs) cfg.libs = [...cfg.libs, ...libs.filter((l) => !cfg.libs.includes(l))];
 
     // Later layers (header → config file → flags) can switch the mode just by
-    // using options that belong to another one: --at means still, -f gif or
-    // --duration means animated.
+    // using options that belong to another one: --every means custom, --at
+    // means still, -f gif or --duration means animated.
+    if (layer.every != null && layer.trigger == null) cfg.trigger = 'timer';
     if (layer.mode) mode = layer.mode;
+    else if (layer.every != null || layer.trigger != null) mode = 'custom';
     else if (layer.at != null || layer.format === 'pdf') mode = 'still';
     else if (layer.format === 'svg' && mode === 'animated') mode = 'still';
-    else if (layer.duration != null || layer.frames != null || VIDEO_FORMATS.includes(layer.format)) mode = 'animated';
+    else if ((layer.duration != null || layer.frames != null || VIDEO_FORMATS.includes(layer.format)) && mode !== 'custom') mode = 'animated';
   }
   cfg.mode = mode || 'still';
   // A format left over from an earlier layer that doesn't fit the final mode
@@ -130,6 +136,7 @@ function validate(cfg) {
   };
   if (!MODES.includes(cfg.mode)) fail(`mode must be one of ${MODES.join(', ')}`);
   if (!CANVASES.includes(cfg.canvas)) fail(`canvas must be one of ${CANVASES.join(', ')}`);
+  if (!['manual', 'timer'].includes(cfg.trigger)) fail('trigger must be manual or timer');
   if (!['virtual', 'real'].includes(cfg.clock)) fail('clock must be virtual or real');
   if (!FORMATS[cfg.mode].includes(cfg.format)) {
     fail(`format "${cfg.format}" doesn't work with mode ${cfg.mode}; use one of ${FORMATS[cfg.mode].join(', ')}`);
@@ -140,6 +147,7 @@ function validate(cfg) {
   }
   if (cfg.width * cfg.scale > 16384 || cfg.height * cfg.scale > 16384) fail('output is larger than 16384px on a side');
   if (cfg.frames != null && !(Number.isInteger(cfg.frames) && cfg.frames > 0)) fail('frames must be a positive integer');
+  if (cfg.trigger === 'timer' && !(cfg.every > 0)) fail('every must be a positive number of seconds');
 }
 
 /** The part of the config the page sees as window.__ARTKIT_CONFIG__. */

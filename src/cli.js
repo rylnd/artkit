@@ -10,7 +10,7 @@ const VERSION = JSON.parse(fs.readFileSync(path.join(ARTKIT_ROOT, 'package.json'
 const HELP = `artkit ${VERSION}: render JavaScript art (p5, d3, anything) in headless Chromium
 
 Usage
-  artkit render <sketch> [options]    render a still image or an animation
+  artkit render <sketch> [options]    render a still, an animation or a frame series
   artkit libs                         list available libraries
 
 A sketch is a plain .js script or an .html page.
@@ -21,6 +21,9 @@ Modes (--mode, usually inferred)
   still       one image. Captured when the sketch calls artkit.done(), when a p5
               sketch is noLoop()'d, at --at <seconds>, or after the first frame.
   animated    a video or frame sequence: --duration <s> or --frames <n> at --fps.
+  custom      frames on demand: the sketch calls artkit.capture() (manual), or
+              every --every <s> of sketch time (timer). Runs until artkit.done(),
+              --duration, or --timeout.
 
 Frame
   -s, --size WxH         frame size in CSS pixels (default 1080x1080)
@@ -32,19 +35,23 @@ Frame
 
 Time
       --fps N            frames per second (default 30)
-  -d, --duration S       animated: seconds to record
+  -d, --duration S       animated/custom: seconds to record
       --frames N         animated: number of frames (instead of duration)
       --start S          run this many seconds before recording (warm-up)
       --at S             still: capture at this sketch time
-      --timeout S        still: give up after S seconds of sketch time (60)
-      --clock C          virtual (default, frame-exact) | real (still only)
+      --trigger T        custom: manual (default) | timer
+      --every S          custom: capture every S seconds (implies timer)
+      --timeout S        still/custom: give up after S seconds of sketch time (60)
+      --clock C          virtual (default, frame-exact) | real (still/custom only)
 
 Output
   -f, --format F         still: png jpg webp svg pdf
                          animated: mp4 webm gif mov, or png jpg webp frame folders
+                         custom: png jpg webp svg folders, or mp4 webm gif mov
   -o, --out PATH         output file or folder (default ./out/<name>-<seed>.<ext>)
       --quality N        jpg/webp quality 1-100 (92)
       --crf N            mp4/webm quality, lower is better (18 / 30)
+      --out-fps N        custom → video: playback rate of the captured frames (10)
       --no-loop          gif: play once
       --fast             animated video: capture JPEG frames (about 1.5-2x faster,
                          near-lossless) instead of PNG
@@ -63,6 +70,7 @@ Examples
   artkit render flow.js --duration 10 --fps 60 --size 1920x1080
   artkit render flow.js -d 6 -f gif --size 600x600 --seed 42
   artkit render plot.js --canvas svg            # d3 → .svg
+  artkit render growth.js --every 0.5 -d 20     # a frame every half second
   artkit render poster.js --size 2400x3600 --scale 2 -f png
 `;
 
@@ -77,6 +85,8 @@ const OPTIONS = {
   frames: { type: 'string' },
   start: { type: 'string' },
   at: { type: 'string' },
+  trigger: { type: 'string' },
+  every: { type: 'string' },
   timeout: { type: 'string' },
   canvas: { type: 'string' },
   format: { type: 'string', short: 'f' },
@@ -91,6 +101,7 @@ const OPTIONS = {
   out: { type: 'string', short: 'o' },
   quality: { type: 'string' },
   crf: { type: 'string' },
+  'out-fps': { type: 'string' },
   'no-loop': { type: 'boolean' },
   'hold-timeout': { type: 'string' },
   'keep-going': { type: 'boolean' },
@@ -103,7 +114,7 @@ const OPTIONS = {
 
 function flagsToConfig(v) {
   const f = {};
-  const copy = { mode: 'mode', size: 'size', width: 'width', height: 'height', scale: 'scale', fps: 'fps', duration: 'duration', frames: 'frames', start: 'start', at: 'at', timeout: 'timeout', canvas: 'canvas', format: 'format', background: 'background', seed: 'seed', clock: 'clock', selector: 'selector', out: 'out', quality: 'quality', crf: 'crf', 'hold-timeout': 'holdTimeout' };
+  const copy = { mode: 'mode', size: 'size', width: 'width', height: 'height', scale: 'scale', fps: 'fps', duration: 'duration', frames: 'frames', start: 'start', at: 'at', trigger: 'trigger', every: 'every', timeout: 'timeout', canvas: 'canvas', format: 'format', background: 'background', seed: 'seed', clock: 'clock', selector: 'selector', out: 'out', quality: 'quality', crf: 'crf', 'out-fps': 'outFps', 'hold-timeout': 'holdTimeout' };
   for (const [flag, key] of Object.entries(copy)) if (v[flag] !== undefined) f[key] = v[flag];
   if (v.bg !== undefined) f.background = v.bg;
   if (v.lib) f.libs = v.lib;

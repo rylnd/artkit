@@ -43,6 +43,7 @@
   // --- state the renderer reads ---------------------------------------------
   const holds = new Map();
   let holdId = 0;
+  let captures = [];
   let doneFlag = false;
   let frame = 0;
   const p5s = new Set();
@@ -75,7 +76,11 @@
       if (max === undefined) return r * min;
       return min + r * (max - min);
     },
-    /** Finish: still mode captures now, animated stops recording. */
+    /** custom mode: save the frame as it stands at the end of this tick. */
+    capture(label) {
+      captures.push(label == null ? null : String(label));
+    },
+    /** Finish: still mode captures now, animated/custom stop recording. */
     done() {
       doneFlag = true;
     },
@@ -182,9 +187,11 @@
       time: clockNow() / 1000,
       frame,
       holds: [...holds.values()],
+      captures,
       done: doneFlag,
       p5: p5State(),
     };
+    captures = [];
     return s;
   };
   window.__artkitStatus = status;
