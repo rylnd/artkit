@@ -4,6 +4,7 @@ import puppeteer from 'puppeteer-core';
 const CANDIDATES = [
   process.env.CHROME_PATH,
   process.env.PUPPETEER_EXECUTABLE_PATH,
+  '/usr/bin/chromium-headless-shell',
   '/usr/bin/chromium',
   '/usr/bin/chromium-browser',
   '/usr/bin/google-chrome',
@@ -18,10 +19,29 @@ export function findChrome() {
   return hit;
 }
 
+/**
+ * Headless shell (the headless-only Chromium build) runs in Chrome's older
+ * headless mode; full Chrome/Chromium runs the new one. ARTKIT_HEADLESS=shell
+ * or =new overrides the guess.
+ */
+function headlessMode(executablePath) {
+  const forced = process.env.ARTKIT_HEADLESS;
+  if (forced === 'shell') return 'shell';
+  if (forced === 'new') return true;
+  let real = executablePath;
+  try {
+    real = fs.realpathSync(executablePath);
+  } catch {}
+  return /headless/i.test(real) ? 'shell' : true;
+}
+
 export async function launchBrowser() {
+  const executablePath = findChrome();
   return puppeteer.launch({
-    executablePath: findChrome(),
-    headless: true,
+    executablePath,
+    headless: headlessMode(executablePath),
+    // The renderer sets the viewport itself, on its own DevTools session.
+    defaultViewport: null,
     protocolTimeout: 600_000,
     args: [
       '--no-sandbox',

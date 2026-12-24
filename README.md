@@ -16,6 +16,8 @@ cp scripts/artkit /usr/local/bin/artkit        # optional wrapper: runs the imag
 
 The wrapper runs `docker run --rm -it -v "$PWD":/work --user $(id -u):$(id -g) artkit …`, and for `preview` it also publishes port 5173. Without the wrapper, run that command yourself. Sketches must live inside the folder you run it from, because that folder is the only one mounted.
 
+The image uses Chromium's headless shell, the headless-only build, which leaves out the desktop libraries the full browser needs. To use the full browser instead, build with `docker build --build-arg CHROMIUM_PACKAGE=chromium -t artkit .`.
+
 ### Build and publish to Docker Hub
 
 The image is built for whichever architecture you build it on. To publish one image that runs on both Apple Silicon and Intel/AMD machines, build both platforms and push them together:
@@ -157,6 +159,7 @@ During a render, `requestAnimationFrame`, `performance.now`, `Date`, `setTimeout
 - **The sketch threw an error**: renders stop on uncaught errors by default; `--keep-going` ignores them.
 - **Missing fonts**: the image ships DejaVu, Liberation and Noto Color Emoji. Load anything else with `@font-face`/`loadFont()` from the sketch folder.
 - `ARTKIT_DEBUG=1` prints stack traces and what the clock is waiting on.
+- **A render looks different from preview**: preview uses your own browser, while renders use the image's Chromium. Rebuilding with the full browser (see Setup) rules out the headless shell. `ARTKIT_HEADLESS=shell` or `=new` overrides which headless mode artkit picks for the binary at `CHROME_PATH`.
 
 ## Layout
 

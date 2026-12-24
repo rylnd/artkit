@@ -64,8 +64,15 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
 
   try {
     const page = await browser.newPage();
-    await page.setViewport({ width: cfg.width, height: cfg.height, deviceScaleFactor: cfg.scale });
+    // Emulate the frame size on the same session that takes the screenshots, so
+    // a clip at scale 1 comes back in device pixels in both headless modes.
     const cdp = await page.createCDPSession();
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: cfg.width,
+      height: cfg.height,
+      deviceScaleFactor: cfg.scale,
+      mobile: false,
+    });
     const transparent = cfg.background === 'transparent';
     if (transparent) {
       await cdp.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
@@ -201,7 +208,7 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
       const { data } = await cdp.send('Page.captureScreenshot', {
         format: format === 'jpg' ? 'jpeg' : format,
         ...(format === 'png' ? {} : { quality }),
-        clip: { ...c, scale: cfg.scale }, // headless Chrome returns CSS pixels unless asked
+        clip: { ...c, scale: 1 },
         captureBeyondViewport: false,
         optimizeForSpeed: true,
       });
