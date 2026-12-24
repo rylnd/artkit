@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { resolveConfig, parseParamValue } from './config.js';
 import { render } from './render.js';
@@ -11,9 +12,10 @@ const HELP = `artkit ${VERSION}: render JavaScript art (p5, d3, anything) in hea
 
 Usage
   artkit render <sketch> [options]    render a still, an animation or a frame series
+  artkit add <package...>             npm install libraries into this folder
   artkit libs                         list available libraries
 
-A sketch is a plain .js script or an .html page.
+A sketch is a .js/.ts file (plain script or ES module) or an .html page.
 Options can also go in a /* @artkit { ... } */ header in the sketch, or in
 <sketch>.artkit.json next to it. Flags win over both.
 
@@ -59,9 +61,10 @@ Output
 Sketch
       --seed X           seed for Math.random / artkit.random (default: random)
   -p, --param k=v        value for artkit.params.k (repeatable; JSON values ok)
-  -l, --lib NAME         add a library: p5, p5@1, d3, a .js path, or an https://
-                         URL (repeatable)
+  -l, --lib NAME         add a library: p5, p5@1, d3, an installed npm package
+                         (artkit add), a .js path, or an https:// URL (repeatable)
       --no-auto-libs     don't add p5/d3 automatically when a script uses them
+      --module / --no-module   force ES-module bundling on or off
       --keep-going       don't stop on uncaught errors in the sketch
   -c, --config FILE      JSON/JSON5 config file
   -q, --quiet            less output
@@ -96,6 +99,8 @@ const OPTIONS = {
   param: { type: 'string', short: 'p', multiple: true },
   lib: { type: 'string', short: 'l', multiple: true },
   'no-auto-libs': { type: 'boolean' },
+  module: { type: 'boolean' },
+  'no-module': { type: 'boolean' },
   clock: { type: 'string' },
   selector: { type: 'string' },
   out: { type: 'string', short: 'o' },
@@ -127,6 +132,8 @@ function flagsToConfig(v) {
     }
   }
   if (v['no-auto-libs']) f.autoLibs = false;
+  if (v.module) f.module = true;
+  if (v['no-module']) f.module = false;
   if (v['no-loop']) f.loop = false;
   if (v['keep-going']) f.keepGoing = true;
   if (v.fast) f.fast = true;
@@ -174,10 +181,33 @@ async function cmdRender(args, v, cwd) {
   }
 }
 
-function cmdLibs() {
+function cmdAdd(args, cwd) {
+  if (!args.length) throw new Error('Which packages? e.g. artkit add three simplex-noise');
+  const pkgJson = path.join(cwd, 'package.json');
+  if (!fs.existsSync(pkgJson)) fs.writeFileSync(pkgJson, JSON.stringify({ private: true, type: 'module', dependencies: {} }, null, 2) + '\n');
+  const r = spawnSync('npm', ['install', '--no-audit', '--no-fund', ...args], { cwd, stdio: 'inherit' });
+  if (r.status !== 0) throw new Error('npm install failed');
+  log(`\nimport them in an ES-module sketch (import * as THREE from "three"),\nor load a browser build in a plain script with --lib <package>.`);
+}
+
+function cmdLibs(cwd) {
   console.log('Built in (offline):');
   for (const [name, lib] of Object.entries(BUILTIN_LIBS)) console.log(`  ${name.padEnd(8)} ${lib.version}`);
-  console.log('\nAnything else: --lib path/to/lib.js, or --lib https://… (needs network at render time).');
+  const nm = path.join(cwd, 'node_modules');
+  if (fs.existsSync(nm)) {
+    const pkgs = [];
+    for (const d of fs.readdirSync(nm)) {
+      if (d.startsWith('.')) continue;
+      const dirs = d.startsWith('@') ? fs.readdirSync(path.join(nm, d)).map((s) => `${d}/${s}`) : [d];
+      for (const p of dirs) {
+        try {
+          pkgs.push(`${p} ${JSON.parse(fs.readFileSync(path.join(nm, p, 'package.json'), 'utf8')).version}`);
+        } catch {}
+      }
+    }
+    if (pkgs.length) console.log(`\nInstalled here (artkit add):\n  ${pkgs.join('\n  ')}`);
+  }
+  console.log('\nAnything else: artkit add <package>, or --lib https://… (needs network at render time).');
 }
 
 export async function main(argv) {
@@ -199,14 +229,15 @@ export async function main(argv) {
     console.log(HELP);
     return 0;
   }
-  if (!['render', 'libs'].includes(cmd)) {
+  if (!['render', 'add', 'libs'].includes(cmd)) {
     // `artkit sketch.js ...` is shorthand for render
     args = [cmd, ...args];
     cmd = 'render';
   }
   try {
     if (cmd === 'render') await cmdRender(args, v, cwd);
-    else if (cmd === 'libs') cmdLibs();
+    else if (cmd === 'add') cmdAdd(args, cwd);
+    else if (cmd === 'libs') cmdLibs(cwd);
     return 0;
   } catch (err) {
     if (err.interrupted) return 130;

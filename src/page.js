@@ -1,7 +1,9 @@
-// Builds the page a sketch runs in: resolves libraries and generates the HTML.
+// Builds the page a sketch runs in: resolves libraries, bundles module sketches
+// and generates the HTML.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
 import { pageConfig } from './config.js';
 
 export const ARTKIT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -24,6 +26,25 @@ export const BUILTIN_LIBS = {
   d3: { file: path.join(OWN_MODULES, 'd3/dist/d3.min.js'), version: pkgVersion('d3') },
 };
 
+/** node_modules folders searched for libraries, nearest first. */
+export function moduleDirs(sketchDir, root) {
+  const dirs = [];
+  let dir = sketchDir;
+  for (;;) {
+    dirs.push(path.join(dir, 'node_modules'));
+    if (dir === root || dir === path.dirname(dir)) break;
+    dir = path.dirname(dir);
+  }
+  dirs.push(OWN_MODULES);
+  return [...new Set(dirs)].filter((d) => fs.existsSync(d));
+}
+
+export function isModuleSketch(file, source, setting) {
+  if (setting === true || setting === false) return setting;
+  if (/\.(ts|mts|tsx|jsx|mjs)$/.test(file)) return true;
+  return /^\s*(import\s*[\w*{'"]|export\s)/m.test(source);
+}
+
 const isP5Lib = (l) => /^p5(@\d)?$/.test(l) || /\/p5(\.min)?\.js$/.test(l);
 
 export function detectLibs(source) {
@@ -35,8 +56,8 @@ export function detectLibs(source) {
 
 /**
  * Resolves a lib spec to { url } (remote) or { file } (served locally).
- * Specs: builtin name (p5, p5@1, d3), a relative/absolute .js path, or an
- * http(s) URL.
+ * Specs: builtin name (p5, p5@1, d3), npm package or package/subpath installed
+ * with `artkit add`, a relative/absolute .js path, or an http(s) URL.
  */
 export function resolveLib(spec, { sketchDir, root }) {
   if (/^https?:\/\//.test(spec)) return { spec, url: spec };
@@ -47,25 +68,113 @@ export function resolveLib(spec, { sketchDir, root }) {
     if (hit) return { spec, file: hit };
     if (/^(\.{1,2}\/|\/)/.test(spec)) throw new Error(`lib "${spec}" not found`);
   }
-  throw new Error(`lib "${spec}" not found. Use p5, p5@1, d3, a .js path, or an https:// URL.`);
+  // npm package, optionally with a subpath: "three", "simplex-noise/dist/esm/simplex-noise.js"
+  const parts = spec.split('/');
+  const name = spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+  const sub = parts.slice(spec.startsWith('@') ? 2 : 1).join('/');
+  for (const dir of moduleDirs(sketchDir, root)) {
+    const pkgDir = path.join(dir, name);
+    const pkgJson = path.join(pkgDir, 'package.json');
+    if (!fs.existsSync(pkgJson)) continue;
+    if (sub) {
+      const f = path.join(pkgDir, sub);
+      if (fs.existsSync(f)) return { spec, file: f };
+      throw new Error(`lib "${spec}": ${sub} not found in ${name}`);
+    }
+    const pkg = JSON.parse(fs.readFileSync(pkgJson, 'utf8'));
+    const entry = [pkg.unpkg, pkg.jsdelivr, typeof pkg.browser === 'string' ? pkg.browser : null, pkg.main, 'index.js'].find(
+      (e) => typeof e === 'string' && fs.existsSync(path.join(pkgDir, e)),
+    );
+    if (entry) return { spec, file: path.join(pkgDir, entry) };
+    throw new Error(`lib "${spec}": couldn't find a browser build in ${name}; name the file, e.g. ${name}/dist/${name}.min.js`);
+  }
+  throw new Error(`lib "${spec}" isn't installed. Run \`artkit add ${name}\` or use a full https:// URL.`);
 }
 
 const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const jsonForScript = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
 
 /**
+ * esbuild plugin for `import p5 from 'p5'`. The built-in p5 is loaded as a
+ * regular script and the import reads the global, so p5's friendly-error
+ * checker doesn't mistake p5's own source (inside the bundle) for user code.
+ * A p5 you installed yourself is bundled, wrapped so artkit can hook it.
+ */
+const p5Plugin = (state) => ({
+  name: 'artkit-p5',
+  setup(build) {
+    build.onResolve({ filter: /^p5$/ }, async (args) => {
+      if (args.pluginData?.artkitInner) return undefined;
+      const real = await build.resolve('p5', {
+        kind: args.kind,
+        resolveDir: args.resolveDir,
+        importer: args.importer,
+        pluginData: { artkitInner: true },
+      });
+      if (state.globalP5 || real.errors.length || real.path.startsWith(OWN_MODULES + path.sep)) {
+        state.usedGlobalP5 = true;
+        return { path: 'p5', namespace: 'artkit-p5-global' };
+      }
+      return { path: real.path, namespace: 'artkit-p5', pluginData: { real: real.path } };
+    });
+    build.onLoad({ filter: /.*/, namespace: 'artkit-p5-global' }, () => ({
+      contents: 'const P = globalThis.p5;\nif (!P) throw new Error("p5 failed to load");\nexport default P;\n',
+    }));
+    build.onLoad({ filter: /.*/, namespace: 'artkit-p5' }, (args) => ({
+      contents:
+        `import P from ${JSON.stringify(args.pluginData.real)};\n` +
+        `globalThis.__artkitHookP5?.(P);\nexport * from ${JSON.stringify(args.pluginData.real)};\nexport default P;\n`,
+      resolveDir: path.dirname(args.pluginData.real),
+    }));
+  },
+});
+
+export async function bundleSketch(file, { sketchDir, root }, p5State = {}) {
+  try {
+    const result = await esbuild.build({
+      entryPoints: [file],
+      bundle: true,
+      write: false,
+      format: 'esm',
+      platform: 'browser',
+      target: 'es2022',
+      sourcemap: 'inline',
+      absWorkingDir: root,
+      nodePaths: moduleDirs(sketchDir, root),
+      external: ['http://*', 'https://*'],
+      loader: { '.glsl': 'text', '.vert': 'text', '.frag': 'text', '.wgsl': 'text', '.txt': 'text', '.csv': 'text', '.svg': 'text' },
+      plugins: [p5Plugin(p5State)],
+      logLevel: 'silent',
+    });
+    return { code: result.outputFiles[0].text, usedGlobalP5: !!p5State.usedGlobalP5 };
+  } catch (err) {
+    const msgs = (err.errors || []).map((e) => {
+      const loc = e.location ? `${e.location.file}:${e.location.line}:${e.location.column}: ` : '';
+      let hint = '';
+      const m = e.text.match(/Could not resolve "([^"]+)"/);
+      if (m && !m[1].startsWith('.')) hint = `\n  → install it with: artkit add ${m[1].split('/')[0].startsWith('@') ? m[1].split('/').slice(0, 2).join('/') : m[1].split('/')[0]}`;
+      return `${loc}${e.text}${hint}`;
+    });
+    const e = new Error(msgs.length ? msgs.join('\n') : err.message);
+    e.bundleError = true;
+    throw e;
+  }
+}
+
+/**
  * Prepares everything needed to serve a sketch.
- * Returns { html, libFiles, urlPath, info }.
+ * Returns { html, bundle, libFiles, urlPath, info }.
  */
 export async function buildPage({ sketchPath, source, cfg, root }) {
   const sketchDir = path.dirname(sketchPath);
   const relDir = path.relative(root, sketchDir).split(path.sep).join('/');
   const baseUrl = '/' + (relDir ? relDir + '/' : '');
   const isHtml = /\.html?$/i.test(sketchPath);
+  const isModule = !isHtml && isModuleSketch(sketchPath, source, cfg.module);
 
   const libs = [...cfg.libs];
   const auto = [];
-  if (!isHtml && cfg.autoLibs) {
+  if (!isHtml && !isModule && cfg.autoLibs) {
     const hasP5 = libs.some(isP5Lib);
     for (const name of detectLibs(source)) {
       if (name === 'p5' && hasP5) continue;
@@ -76,6 +185,11 @@ export async function buildPage({ sketchPath, source, cfg, root }) {
     }
   }
   const ctx = { sketchDir, root };
+  let bundle = null;
+  if (isModule) {
+    bundle = await bundleSketch(sketchPath, ctx, { globalP5: libs.some(isP5Lib) });
+    if (bundle.usedGlobalP5 && !libs.some(isP5Lib)) libs.unshift('p5');
+  }
   const resolved = libs.map((spec) => resolveLib(spec, ctx));
   const libFiles = new Map(); // url path -> file
   const libTags = resolved.map((lib, i) => {
@@ -99,7 +213,9 @@ export async function buildPage({ sketchPath, source, cfg, root }) {
       : `${head}\n${source}`;
   } else {
     const bg = cfg.background === 'transparent' ? 'transparent' : cfg.background;
-    const sketchTag = `<script src="${baseUrl}${encodeURIComponent(path.basename(sketchPath))}"></script>`;
+    const sketchTag = isModule
+      ? `<script type="module" src="/__artkit/bundle.js"></script>`
+      : `<script src="${baseUrl}${encodeURIComponent(path.basename(sketchPath))}"></script>`;
     html = `<!doctype html>
 <html>
 <head>
@@ -121,10 +237,11 @@ ${sketchTag}
 
   return {
     html,
+    bundle: bundle?.code ?? null,
     libFiles,
     urlPath: baseUrl + PAGE_NAME,
     info: {
-      kind: isHtml ? 'html' : 'script',
+      kind: isHtml ? 'html' : isModule ? 'module' : 'script',
       libs: resolved.map((l) => l.spec),
       autoLibs: auto,
     },

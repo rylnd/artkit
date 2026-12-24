@@ -32,6 +32,7 @@ export const DEFAULTS = {
   params: {},
   libs: [],
   autoLibs: true,
+  module: 'auto', // auto | true | false: bundle the sketch as an ES module
   clock: 'virtual', // virtual | real
   selector: null, // capture only this element's box
   out: null,
@@ -87,6 +88,8 @@ function normalize(layer) {
     if (out[k] != null && out[k] !== '') out[k] = Number(out[k]);
   }
   if (out.format) out.format = String(out.format).toLowerCase().replace(/^jpeg$/, 'jpg');
+  if (out.module === 'true') out.module = true;
+  if (out.module === 'false') out.module = false;
   return out;
 }
 

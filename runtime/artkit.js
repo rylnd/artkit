@@ -159,6 +159,7 @@
       console.warn('[artkit] could not hook p5:', err);
     }
   };
+  window.__artkitHookP5 = hookP5;
   // Library scripts assign the global (`var p5 = ...` or `window.p5 = ...`);
   // intercept that so hooks are in place before any instance exists.
   let P5;
