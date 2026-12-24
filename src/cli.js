@@ -1,0 +1,177 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { resolveConfig, parseParamValue } from './config.js';
+import { render } from './render.js';
+import { ARTKIT_ROOT, BUILTIN_LIBS } from './page.js';
+
+const VERSION = JSON.parse(fs.readFileSync(path.join(ARTKIT_ROOT, 'package.json'), 'utf8')).version;
+
+const HELP = `artkit ${VERSION}: render JavaScript art (p5, d3, anything) in headless Chromium
+
+Usage
+  artkit render <sketch> [options]    render a still image
+  artkit libs                         list available libraries
+
+A sketch is a plain .js script or an .html page.
+Options can also go in a /* @artkit { ... } */ header in the sketch, or in
+<sketch>.artkit.json next to it. Flags win over both.
+
+The image is captured when the sketch calls artkit.done(), when a p5 sketch
+is noLoop()'d, at --at <seconds>, or after the first frame.
+
+Frame
+  -s, --size WxH         frame size in CSS pixels (default 1080x1080)
+      --scale N          pixel density; output is size × scale (default 1)
+      --canvas TYPE      2d | webgl | svg: sets artkit.renderer for p5's
+                         createCanvas(), and svg makes .svg the default format
+      --background C     page background, any CSS color or transparent (default white)
+      --selector CSS     capture only this element's box
+
+Capture
+      --at S             capture once the sketch has run S seconds
+      --timeout S        stop waiting after S seconds and capture anyway (60)
+
+Output
+  -f, --format F         png jpg webp svg pdf
+  -o, --out PATH         output file (default ./out/<name>-<seed>.<ext>)
+      --quality N        jpg/webp quality 1-100 (92)
+
+Sketch
+      --seed X           seed for Math.random / artkit.random (default: random)
+  -p, --param k=v        value for artkit.params.k (repeatable; JSON values ok)
+  -l, --lib NAME         add a library: p5, p5@1, d3, a .js path, or an https://
+                         URL (repeatable)
+      --no-auto-libs     don't add p5/d3 automatically when a script uses them
+      --keep-going       don't stop on uncaught errors in the sketch
+  -c, --config FILE      JSON/JSON5 config file
+  -q, --quiet            less output
+
+Examples
+  artkit render truchet.js --seed 42
+  artkit render plot.js --canvas svg            # d3 → .svg
+  artkit render poster.js --size 2400x3600 --scale 2 -f png
+`;
+
+const OPTIONS = {
+  size: { type: 'string', short: 's' },
+  width: { type: 'string' },
+  height: { type: 'string' },
+  scale: { type: 'string' },
+  at: { type: 'string' },
+  timeout: { type: 'string' },
+  canvas: { type: 'string' },
+  format: { type: 'string', short: 'f' },
+  background: { type: 'string' },
+  bg: { type: 'string' },
+  seed: { type: 'string' },
+  param: { type: 'string', short: 'p', multiple: true },
+  lib: { type: 'string', short: 'l', multiple: true },
+  'no-auto-libs': { type: 'boolean' },
+  selector: { type: 'string' },
+  out: { type: 'string', short: 'o' },
+  quality: { type: 'string' },
+  'hold-timeout': { type: 'string' },
+  'keep-going': { type: 'boolean' },
+  config: { type: 'string', short: 'c' },
+  quiet: { type: 'boolean', short: 'q' },
+  help: { type: 'boolean', short: 'h' },
+  version: { type: 'boolean', short: 'v' },
+};
+
+function flagsToConfig(v) {
+  const f = {};
+  const copy = { size: 'size', width: 'width', height: 'height', scale: 'scale', at: 'at', timeout: 'timeout', canvas: 'canvas', format: 'format', background: 'background', seed: 'seed', selector: 'selector', out: 'out', quality: 'quality', 'hold-timeout': 'holdTimeout' };
+  for (const [flag, key] of Object.entries(copy)) if (v[flag] !== undefined) f[key] = v[flag];
+  if (v.bg !== undefined) f.background = v.bg;
+  if (v.lib) f.libs = v.lib;
+  if (v.param) {
+    f.params = {};
+    for (const p of v.param) {
+      const i = p.indexOf('=');
+      if (i < 1) throw new Error(`--param expects key=value, got "${p}"`);
+      f.params[p.slice(0, i)] = parseParamValue(p.slice(i + 1));
+    }
+  }
+  if (v['no-auto-libs']) f.autoLibs = false;
+  if (v['keep-going']) f.keepGoing = true;
+  return f;
+}
+
+const log = (msg) => process.stderr.write(`${msg}\n`);
+
+function locate(sketch, cwd) {
+  if (!sketch) throw new Error('Which sketch? e.g. artkit render sketch.js');
+  const sketchPath = path.resolve(cwd, sketch);
+  if (!fs.existsSync(sketchPath)) throw new Error(`No such file: ${sketch}`);
+  const root = sketchPath.startsWith(cwd + path.sep) ? cwd : path.dirname(sketchPath);
+  return { sketchPath, root };
+}
+
+const fmtBytes = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`);
+
+async function cmdRender(args, v, cwd) {
+  const { sketchPath, root } = locate(args[0], cwd);
+  const source = fs.readFileSync(sketchPath, 'utf8');
+  const { cfg } = resolveConfig({ sketchPath, source, configFile: v.config, flags: flagsToConfig(v) });
+
+  const controller = new AbortController();
+  let interrupts = 0;
+  process.on('SIGINT', () => {
+    if (++interrupts > 1) process.exit(130);
+    log('\nstopping… (Ctrl-C again to quit now)');
+    controller.abort();
+  });
+  process.on('SIGTERM', () => process.exit(143));
+
+  const result = await render({ sketchPath, source, cfg, root, cwd, log, quiet: v.quiet, signal: controller.signal });
+  const rel = path.relative(cwd, result.output) || result.output;
+  const st = fs.statSync(result.output);
+  const what = `${cfg.width * cfg.scale}×${cfg.height * cfg.scale}`;
+  console.log(`✓ ${rel}  (${what}, ${fmtBytes(st.size)}) in ${result.seconds.toFixed(1)}s`);
+  if (!v.quiet && !v.seed && !/@artkit[\s\S]*seed/.test(source)) {
+    log(`  same piece again: --seed ${cfg.seed}`);
+  }
+}
+
+function cmdLibs() {
+  console.log('Built in (offline):');
+  for (const [name, lib] of Object.entries(BUILTIN_LIBS)) console.log(`  ${name.padEnd(8)} ${lib.version}`);
+  console.log('\nAnything else: --lib path/to/lib.js, or --lib https://… (needs network at render time).');
+}
+
+export async function main(argv) {
+  const cwd = process.cwd();
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true });
+  } catch (err) {
+    log(`${err.message}\nRun artkit --help for options.`);
+    return 2;
+  }
+  const { values: v, positionals } = parsed;
+  if (v.version) {
+    console.log(VERSION);
+    return 0;
+  }
+  let [cmd, ...args] = positionals;
+  if (v.help || !cmd || cmd === 'help') {
+    console.log(HELP);
+    return 0;
+  }
+  if (!['render', 'libs'].includes(cmd)) {
+    // `artkit sketch.js ...` is shorthand for render
+    args = [cmd, ...args];
+    cmd = 'render';
+  }
+  try {
+    if (cmd === 'render') await cmdRender(args, v, cwd);
+    else if (cmd === 'libs') cmdLibs();
+    return 0;
+  } catch (err) {
+    if (err.interrupted) return 130;
+    log(`✗ ${err.message}`);
+    if (process.env.ARTKIT_DEBUG) log(err.stack);
+    return 1;
+  }
+}
