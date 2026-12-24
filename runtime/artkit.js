@@ -47,7 +47,7 @@
   let frame = 0;
   const p5s = new Set();
   const t0 = performance.now();
-  const clockNow = () => performance.now() - t0;
+  const clockNow = () => (window.__artkitClock ? window.__artkitClock.now() : performance.now() - t0);
 
   const artkit = {
     width: cfg.width,
@@ -60,7 +60,7 @@
     renderer: cfg.canvas === 'webgl' ? 'webgl' : 'p2d',
     seed,
     params,
-    /** Seconds since the page started. */
+    /** Seconds of sketch time since the page started. */
     get time() {
       return clockNow() / 1000;
     },
@@ -75,7 +75,7 @@
       if (max === undefined) return r * min;
       return min + r * (max - min);
     },
-    /** Finish: capture the still now. */
+    /** Finish: still mode captures now, animated stops recording. */
     done() {
       doneFlag = true;
     },
@@ -189,7 +189,8 @@
   };
   window.__artkitStatus = status;
   window.__artkitHoldList = () => [...holds.values()];
-  window.__artkitTick = async () => {
+  window.__artkitTick = async (ms) => {
+    if (window.__artkitClock) await window.__artkitClock.advance(ms);
     frame++;
     return status();
   };

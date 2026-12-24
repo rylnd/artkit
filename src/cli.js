@@ -10,32 +10,44 @@ const VERSION = JSON.parse(fs.readFileSync(path.join(ARTKIT_ROOT, 'package.json'
 const HELP = `artkit ${VERSION}: render JavaScript art (p5, d3, anything) in headless Chromium
 
 Usage
-  artkit render <sketch> [options]    render a still image
+  artkit render <sketch> [options]    render a still image or an animation
   artkit libs                         list available libraries
 
 A sketch is a plain .js script or an .html page.
 Options can also go in a /* @artkit { ... } */ header in the sketch, or in
 <sketch>.artkit.json next to it. Flags win over both.
 
-The image is captured when the sketch calls artkit.done(), when a p5 sketch
-is noLoop()'d, at --at <seconds>, or after the first frame.
+Modes (--mode, usually inferred)
+  still       one image. Captured when the sketch calls artkit.done(), when a p5
+              sketch is noLoop()'d, at --at <seconds>, or after the first frame.
+  animated    a video or frame sequence: --duration <s> or --frames <n> at --fps.
 
 Frame
   -s, --size WxH         frame size in CSS pixels (default 1080x1080)
       --scale N          pixel density; output is size × scale (default 1)
       --canvas TYPE      2d | webgl | svg: sets artkit.renderer for p5's
-                         createCanvas(), and svg makes .svg the default format
+                         createCanvas(), and svg makes .svg the default still
       --background C     page background, any CSS color or transparent (default white)
       --selector CSS     capture only this element's box
 
-Capture
-      --at S             capture once the sketch has run S seconds
-      --timeout S        stop waiting after S seconds and capture anyway (60)
+Time
+      --fps N            frames per second (default 30)
+  -d, --duration S       animated: seconds to record
+      --frames N         animated: number of frames (instead of duration)
+      --start S          run this many seconds before recording (warm-up)
+      --at S             still: capture at this sketch time
+      --timeout S        still: give up after S seconds of sketch time (60)
+      --clock C          virtual (default, frame-exact) | real (still only)
 
 Output
-  -f, --format F         png jpg webp svg pdf
-  -o, --out PATH         output file (default ./out/<name>-<seed>.<ext>)
+  -f, --format F         still: png jpg webp svg pdf
+                         animated: mp4 webm gif mov, or png jpg webp frame folders
+  -o, --out PATH         output file or folder (default ./out/<name>-<seed>.<ext>)
       --quality N        jpg/webp quality 1-100 (92)
+      --crf N            mp4/webm quality, lower is better (18 / 30)
+      --no-loop          gif: play once
+      --fast             animated video: capture JPEG frames (about 1.5-2x faster,
+                         near-lossless) instead of PNG
 
 Sketch
       --seed X           seed for Math.random / artkit.random (default: random)
@@ -48,16 +60,22 @@ Sketch
   -q, --quiet            less output
 
 Examples
-  artkit render truchet.js --seed 42
+  artkit render flow.js --duration 10 --fps 60 --size 1920x1080
+  artkit render flow.js -d 6 -f gif --size 600x600 --seed 42
   artkit render plot.js --canvas svg            # d3 → .svg
   artkit render poster.js --size 2400x3600 --scale 2 -f png
 `;
 
 const OPTIONS = {
+  mode: { type: 'string', short: 'm' },
   size: { type: 'string', short: 's' },
   width: { type: 'string' },
   height: { type: 'string' },
   scale: { type: 'string' },
+  fps: { type: 'string' },
+  duration: { type: 'string', short: 'd' },
+  frames: { type: 'string' },
+  start: { type: 'string' },
   at: { type: 'string' },
   timeout: { type: 'string' },
   canvas: { type: 'string' },
@@ -68,11 +86,15 @@ const OPTIONS = {
   param: { type: 'string', short: 'p', multiple: true },
   lib: { type: 'string', short: 'l', multiple: true },
   'no-auto-libs': { type: 'boolean' },
+  clock: { type: 'string' },
   selector: { type: 'string' },
   out: { type: 'string', short: 'o' },
   quality: { type: 'string' },
+  crf: { type: 'string' },
+  'no-loop': { type: 'boolean' },
   'hold-timeout': { type: 'string' },
   'keep-going': { type: 'boolean' },
+  fast: { type: 'boolean' },
   config: { type: 'string', short: 'c' },
   quiet: { type: 'boolean', short: 'q' },
   help: { type: 'boolean', short: 'h' },
@@ -81,7 +103,7 @@ const OPTIONS = {
 
 function flagsToConfig(v) {
   const f = {};
-  const copy = { size: 'size', width: 'width', height: 'height', scale: 'scale', at: 'at', timeout: 'timeout', canvas: 'canvas', format: 'format', background: 'background', seed: 'seed', selector: 'selector', out: 'out', quality: 'quality', 'hold-timeout': 'holdTimeout' };
+  const copy = { mode: 'mode', size: 'size', width: 'width', height: 'height', scale: 'scale', fps: 'fps', duration: 'duration', frames: 'frames', start: 'start', at: 'at', timeout: 'timeout', canvas: 'canvas', format: 'format', background: 'background', seed: 'seed', clock: 'clock', selector: 'selector', out: 'out', quality: 'quality', crf: 'crf', 'hold-timeout': 'holdTimeout' };
   for (const [flag, key] of Object.entries(copy)) if (v[flag] !== undefined) f[key] = v[flag];
   if (v.bg !== undefined) f.background = v.bg;
   if (v.lib) f.libs = v.lib;
@@ -94,7 +116,9 @@ function flagsToConfig(v) {
     }
   }
   if (v['no-auto-libs']) f.autoLibs = false;
+  if (v['no-loop']) f.loop = false;
   if (v['keep-going']) f.keepGoing = true;
+  if (v.fast) f.fast = true;
   return f;
 }
 
@@ -127,8 +151,13 @@ async function cmdRender(args, v, cwd) {
   const result = await render({ sketchPath, source, cfg, root, cwd, log, quiet: v.quiet, signal: controller.signal });
   const rel = path.relative(cwd, result.output) || result.output;
   const st = fs.statSync(result.output);
-  const what = `${cfg.width * cfg.scale}×${cfg.height * cfg.scale}`;
-  console.log(`✓ ${rel}  (${what}, ${fmtBytes(st.size)}) in ${result.seconds.toFixed(1)}s`);
+  const what =
+    cfg.mode === 'still'
+      ? `${cfg.width * cfg.scale}×${cfg.height * cfg.scale}`
+      : `${result.count} frame${result.count === 1 ? '' : 's'}, ${cfg.width * cfg.scale}×${cfg.height * cfg.scale}` +
+        (cfg.mode === 'animated' ? ` @ ${cfg.fps} fps` : '');
+  const size = st.isFile() ? `, ${fmtBytes(st.size)}` : '';
+  console.log(`✓ ${rel}${st.isDirectory() ? '/' : ''}  (${what}${size}) in ${result.seconds.toFixed(1)}s`);
   if (!v.quiet && !v.seed && !/@artkit[\s\S]*seed/.test(source)) {
     log(`  same piece again: --seed ${cfg.seed}`);
   }

@@ -1,12 +1,14 @@
-// Drives a sketch in headless Chromium and captures still images.
+// Drives a sketch in headless Chromium and captures stills and videos.
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildPage } from './page.js';
+import { buildPage, ARTKIT_ROOT } from './page.js';
 import { startServer } from './server.js';
 import { launchBrowser } from './browser.js';
-import { writeFile } from './encode.js';
+import { sequenceSink, videoSink, writeFile } from './encode.js';
+import { VIDEO_FORMATS } from './config.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const CLOCK_SOURCE = () => fs.readFileSync(path.join(ARTKIT_ROOT, 'runtime/clock.js'), 'utf8');
 
 export function outputPath(cfg, sketchPath, cwd, kind) {
   const name = path.basename(sketchPath).replace(/\.[^.]+$/, '');
@@ -57,6 +59,7 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
   const { server, origin } = await startServer({ root, state: built });
   const browser = await launchBrowser();
   const progress = new Progress(!quiet);
+  let sink = null;
   let fatal = null;
 
   try {
@@ -67,8 +70,9 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
     if (transparent) {
       await cdp.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
     }
+    if (cfg.clock === 'virtual') await page.evaluateOnNewDocument(CLOCK_SOURCE());
 
-    // Network requests pause stepping, so data and images are in before capture.
+    // Network requests hold the clock, so data and images load "instantly".
     // Tracked from raw CDP events: a body the page never reads (p5 1.x peeks at
     // images with fetch) never "finishes", so a response that has gone quiet
     // for 500ms stops counting.
@@ -129,7 +133,7 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
         holds = await page.evaluate(() => window.__artkitHoldList());
         if (!holds.length && !inflight.size) {
           // Let load handlers and promise chains run before time moves on.
-          await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
+          await page.evaluate(() => new Promise((r) => (window.__artkitClock?.realSetTimeout || setTimeout)(r, 0)));
           return;
         }
         if (process.env.ARTKIT_DEBUG && Date.now() - t0 > 500 && !settle.warned) {
@@ -149,7 +153,7 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
     await settle(status.holds);
     const tick = async () => {
       check();
-      await sleep(dt);
+      if (cfg.clock === 'real') await sleep(dt);
       status = await page.evaluate((ms) => window.__artkitTick(ms), dt);
       await settle(status.holds);
       return status;
@@ -237,41 +241,78 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
     let output;
     let count = 0;
 
-    const limit = cfg.at ?? cfg.timeout;
-    let reason = null;
-    for (;;) {
-      await tick();
-      const p5 = status.p5;
-      const t = sketchTime();
-      if (cfg.at != null) {
-        if (t >= cfg.at - 1e-9) reason = `t=${t.toFixed(2)}s`;
-      } else if (status.done) reason = 'artkit.done()';
-      else if (!usesDone && p5.count > 0 && p5.setupDone && p5.draws > 0 && !p5.looping) reason = 'noLoop()';
-      else if (!usesDone && p5.count > 0 && p5.setupDone && p5.draws > 0) reason = 'first frame';
-      else if (!usesDone && p5.count === 0) reason = 'first frame';
-      if (reason) break;
-      if (t >= limit) {
-        reason = `timeout (${limit}s)`;
-        progress.clear();
-        log(`warning: no done signal after ${limit}s of sketch time; capturing anyway (raise --timeout or call artkit.done())`);
-        break;
+    if (cfg.mode === 'animated') {
+      const total = cfg.frames ?? Math.max(1, Math.round(cfg.duration * cfg.fps));
+      const warmup = Math.round(cfg.start * cfg.fps);
+      for (let i = 0; i < warmup; i++) {
+        await tick();
+        progress.update(`warming up ${i + 1}/${warmup}`);
       }
-      progress.update(`running · t=${t.toFixed(1)}s`);
+      const isVideo = VIDEO_FORMATS.includes(cfg.format);
+      // --fast: JPEG frames into the encoder (about 2x quicker to capture, near-lossless at q95).
+      const frameFormat = isVideo ? (cfg.fast && !transparent && cfg.format !== 'gif' ? 'jpg' : 'png') : cfg.format;
+      output = outputPath(cfg, sketchPath, cwd, isVideo ? 'file' : 'dir');
+      sink = isVideo
+        ? videoSink(output, { format: cfg.format, fps: cfg.fps, crf: cfg.crf, transparent, loop: cfg.loop, input: frameFormat })
+        : sequenceSink(output, cfg.format);
+      const t0 = Date.now();
+      for (let i = 0; i < total; i++) {
+        await tick();
+        await sink.write(await capture(frameFormat, frameFormat === 'jpg' && isVideo ? 95 : undefined));
+        count++;
+        const rate = count / ((Date.now() - t0) / 1000);
+        progress.update(`frame ${count}/${total} · ${rate.toFixed(1)} fps · eta ${Math.ceil((total - count) / rate)}s`);
+        if (status.done) {
+          progress.clear();
+          note(`artkit.done() called at frame ${count}; stopping`);
+          break;
+        }
+      }
+      await sink.close();
+    } else if (cfg.mode === 'still') {
+      const limit = cfg.at ?? cfg.timeout;
+      let reason = null;
+      for (;;) {
+        await tick();
+        const p5 = status.p5;
+        const t = sketchTime();
+        if (cfg.at != null) {
+          if (t >= cfg.at - 1e-9) reason = `t=${t.toFixed(2)}s`;
+        } else if (status.done) reason = 'artkit.done()';
+        else if (!usesDone && p5.count > 0 && p5.setupDone && p5.draws > 0 && !p5.looping) reason = 'noLoop()';
+        else if (!usesDone && p5.count > 0 && p5.setupDone && p5.draws > 0) reason = 'first frame';
+        else if (!usesDone && p5.count === 0) reason = 'first frame';
+        if (reason) break;
+        if (t >= limit) {
+          reason = `timeout (${limit}s)`;
+          progress.clear();
+          log(`warning: no done signal after ${limit}s of sketch time; capturing anyway (raise --timeout or call artkit.done())`);
+          break;
+        }
+        progress.update(`running · t=${t.toFixed(1)}s`);
+      }
+      progress.clear();
+      output = outputPath(cfg, sketchPath, cwd, 'file');
+      if (cfg.format === 'pdf') {
+        const pdf = await page.pdf({ width: `${cfg.width}px`, height: `${cfg.height}px`, printBackground: !transparent, pageRanges: '1' });
+        writeFile(output, pdf);
+      } else {
+        writeFile(output, await capture(cfg.format));
+      }
+      count = 1;
+      note(`captured at ${reason}`);
     }
-    progress.clear();
-    output = outputPath(cfg, sketchPath, cwd, 'file');
-    if (cfg.format === 'pdf') {
-      const pdf = await page.pdf({ width: `${cfg.width}px`, height: `${cfg.height}px`, printBackground: !transparent, pageRanges: '1' });
-      writeFile(output, pdf);
-    } else {
-      writeFile(output, await capture(cfg.format));
-    }
-    count = 1;
-    note(`captured at ${reason}`);
     progress.clear();
     return { output, count, seconds: (Date.now() - started) / 1000, info };
   } catch (err) {
     progress.clear();
+    if (err.interrupted && sink && sink.count > 0) {
+      await sink.close().catch(() => {});
+      log(`interrupted; kept ${sink.count} frame(s) in ${sink.path}`);
+      err.partial = sink.path;
+    } else if (sink) {
+      await sink.abort().catch(() => {});
+    }
     throw err;
   } finally {
     await browser.close().catch(() => {});
