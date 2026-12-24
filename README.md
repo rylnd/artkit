@@ -41,7 +41,7 @@ That's a single `docker build --platform linux/amd64,linux/arm64 --tag … --pus
 docker buildx create --name artkit-builder --driver docker-container --use --bootstrap
 ```
 
-The first push creates the repository on Docker Hub, so check its visibility there. To release a new version, bump `version` in package.json (or pass it as the second argument) and run the script again. To use the published image anywhere:
+The first push creates the repository on Docker Hub, so check its visibility there. To release a new version, run `npm version patch -m "Bump to %s"` (or `minor`), which updates package.json and package-lock.json together, commits and tags `vX.Y.Z`. Then run the script again and push the commit and tag. To use the published image anywhere:
 
 ```sh
 docker pull <user>/artkit
