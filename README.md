@@ -1,0 +1,149 @@
+# artkit
+
+A Docker image for making generative art in JavaScript. Write a sketch with p5.js, d3, three.js, plain canvas, or whatever you like, then preview it live or render it to a still, a video, or a series of frames in headless Chromium.
+
+- **Built in, offline:** p5.js 2.x (`p5`), p5.js 1.x (`p5@1`), d3 v7. Any other npm package is one `artkit add` away.
+- **Three render modes:** `still`, `animated` (resolution, fps, duration), and `custom` (the sketch triggers captures, or a timer does).
+- **Frame-exact time.** Animations run on a virtual clock, so a 60 fps render is smooth even when each frame takes 200 ms to draw.
+- **Reproducible.** `Math.random` is seeded, so `--seed 42` gives you the same piece every time.
+
+## Setup
+
+```sh
+docker build -t artkit .                       # builds for your machine's architecture (Apple Silicon included)
+cp scripts/artkit /usr/local/bin/artkit        # optional wrapper: runs the image against the current folder
+```
+
+The wrapper runs `docker run --rm -it -v "$PWD":/work --user $(id -u):$(id -g) artkit …`, and for `preview` it also publishes port 5173. Without the wrapper, run that command yourself. Sketches must live inside the folder you run it from, because that folder is the only one mounted.
+
+## Quick start
+
+```sh
+mkdir art && cd art
+artkit init flow.js --template p5-flowfield   # artkit init alone lists the templates
+artkit preview flow.js                        # open http://localhost:5173; it reloads when you save
+artkit render flow.js                         # out/flow-<seed>.mp4
+```
+
+## Modes
+
+| Mode | What you get | Ends when |
+|---|---|---|
+| `still` | one image | the sketch calls `artkit.done()`, a p5 sketch is `noLoop()`'d, `--at <s>` is reached, or after the first frame if none of those apply (up to `--timeout`) |
+| `animated` | video or frame folder | `--duration <s>` or `--frames <n>` at `--fps`, or `artkit.done()` |
+| `custom` | frame folder or video | `artkit.done()`, `--duration`, or `--timeout`. Frames are saved whenever the sketch calls `artkit.capture()` (`--trigger manual`, the default) or every `--every <s>` of sketch time (`--trigger timer`) |
+
+The mode is usually inferred: `--duration`, `--frames`, or a video `--format` means animated; `--every` or `--trigger` means custom; `--at` means still.
+
+```sh
+artkit render flow.js -d 10 --fps 60 --size 1920x1080          # 10 s 1080p60 mp4
+artkit render flow.js -d 4 -f gif --size 600x600 --fps 20      # gif
+artkit render flow.js -f webm --background transparent -d 5    # webm with alpha
+artkit render flow.js --at 12 -f png --scale 2                 # a 2x still of second 12
+artkit render flow.js --every 0.5 -d 20                        # 40 PNGs, one per half second
+artkit render flow.js --start 30 -d 10                         # skip a 30 s warm-up, record the next 10
+artkit render growth.js                                        # custom: frames where the sketch calls artkit.capture()
+artkit render growth.js -f mp4 --out-fps 4                     # ... stitched into a video
+artkit render voronoi.js --canvas svg                          # d3 → vector .svg
+```
+
+## Writing sketches
+
+A sketch can be any of these:
+
+- **A plain script** (`.js` with no `import`). Libraries arrive as globals. p5 global mode (`function setup()` / `function draw()`) and `d3.` are detected, and the library is added automatically.
+- **An ES module** (`.js` with `import`, or `.ts`). It's bundled with esbuild, so `import * as THREE from 'three'` works for anything installed with `artkit add`. `import p5 from 'p5'` and `import * as d3 from 'd3'` work out of the box. `.glsl`/`.frag`/`.vert`/`.csv`/`.txt` imports come in as strings.
+- **An HTML page.** It's served as is, with the artkit runtime injected first.
+
+Files next to the sketch are served too, so `loadImage('assets/a.png')`, `d3.csv('data.csv')` and `fetch('points.json')` just work. The clock waits while those requests are in flight.
+
+### Options in the sketch
+
+Put defaults in a header comment (JSON5), or in `<sketch>.artkit.json` next to it. Flags override the file, and the file overrides the header.
+
+```js
+/* @artkit {
+  mode: 'animated',
+  size: '1080x1350',
+  fps: 30,
+  duration: 8,
+  canvas: 'webgl',
+  libs: ['p5'],
+  params: { particles: 3000, palette: 'ember' },
+} */
+```
+
+### The `artkit` object
+
+| | |
+|---|---|
+| `artkit.width`, `artkit.height` | frame size in CSS pixels. In p5, `windowWidth`/`windowHeight` are the same values |
+| `artkit.scale` | pixel density (`--scale`). p5 picks it up as `pixelDensity()` |
+| `artkit.renderer` | `'webgl'` or `'p2d'` from `--canvas`; pass it to `createCanvas(w, h, artkit.renderer)` |
+| `artkit.canvas`, `artkit.mode`, `artkit.fps` | the resolved options |
+| `artkit.seed`, `artkit.params` | the seed and `--param k=v` values (header `params` are the defaults) |
+| `artkit.random(min?, max?)` | a seeded random stream that libraries can't disturb (`Math.random` is seeded as well) |
+| `artkit.time`, `artkit.frame` | sketch time in seconds, and frames stepped so far |
+| `artkit.capture(label?)` | custom mode: save this frame once it finishes drawing |
+| `artkit.done()` | still: capture now. animated/custom: stop |
+| `artkit.hold(label)` / `artkit.wait(promise)` | pause the clock during async work (e.g. a WASM init or a worker). Network requests and p5's `preload`/async `setup` already hold it automatically |
+| `artkit.preview` / `artkit.rendering` | which of the two you're in |
+
+### Libraries
+
+```sh
+artkit libs                          # what's available
+artkit add three simplex-noise       # npm install into this folder (creates package.json + node_modules)
+```
+
+- In a module sketch, just `import` them.
+- In a plain script, use `--lib <name>` or `libs: [...]` in the header. It accepts `p5`, `p5@1`, `d3`, an installed package (its browser build is found through `unpkg`/`jsdelivr`/`browser`/`main`, or you can name the file: `--lib some-pkg/dist/some-pkg.min.js`), a `.js` path, or an `https://` URL (that one needs network at render time).
+
+### Canvas types (`--canvas`)
+
+- `2d` (default) and `webgl`: these set `artkit.renderer` for p5. WebGL runs on SwiftShader, Chromium's software GPU, so heavy shaders render correctly but slowly.
+- `svg`: for SVG art (d3 or hand-built). The default still format becomes `.svg`, which writes the page's SVG out as a vector file. `-f pdf` also gives vector output for SVG/DOM art; canvases go into the PDF as raster images.
+
+## Output
+
+| Mode | Formats (`-f`) | Default |
+|---|---|---|
+| still | `png` `jpg` `webp` `svg` `pdf` | `png` (`svg` with `--canvas svg`) |
+| animated | `mp4` (H.264) `webm` (VP9, alpha if transparent) `gif` `mov` (ProRes 422 HQ, or 4444 with alpha) · `png` `jpg` `webp` frame folders | `mp4` |
+| custom | `png` `jpg` `webp` `svg` folders · `mp4` `webm` `gif` `mov` (`--out-fps`, default 10) | `png` |
+
+Files go to `./out/<name>-<seed>.<ext>` unless you pass `-o`. Frame folders contain `frame-00001.png` and so on, or `00003-label.png` for labelled captures. `--background transparent` keeps alpha in png/webp/webm/mov/gif.
+
+Other knobs: `--quality` (jpg/webp, default 92), `--crf` (mp4 18 / webm 30, lower is better), `--selector canvas` (capture just that element's box), `--no-loop` (gif), `--fast` (capture JPEG frames instead of PNG for video, about 1.5-2x faster and near-lossless).
+
+`artkit render --help` lists everything.
+
+## How time works
+
+During a render, `requestAnimationFrame`, `performance.now`, `Date`, `setTimeout` and `setInterval` are all virtual: each frame, artkit advances the clock by exactly `1000/fps` ms, runs due timers and animation-frame callbacks, waits for them to settle, and only then takes the screenshot. That's why output is frame-exact and deterministic. Some things follow from it:
+
+- **Base motion on time** (`millis()`, `deltaTime`, `performance.now()`) and it plays at the same speed at any `--fps`. Motion based on `frameCount` advances one step per output frame, so a sketch written for 60 fps plays at half speed in a 30 fps render.
+- CSS animations/transitions, `<video>`, audio and Web Workers are **not** on the virtual clock. Drive those things from JS instead.
+- `--clock real` (still/custom only) turns the virtual clock off, for sketches that depend on real time.
+- `preview` always runs in real time, like a normal browser.
+
+## Troubleshooting
+
+- **"note: the sketch draws a 800x800 element but the frame is 1080x1080"** means the canvas size is hard-coded. Use `artkit.width/height` (or `windowWidth/windowHeight`), or pass `--size 800x800` or `--selector canvas`.
+- **A still captured too early** (e.g. a looping p5 sketch that accumulates over time): use `--at <seconds>`, or call `artkit.done()` when it's finished.
+- **"Timed out waiting on …"**: something held the clock too long (a request that never finishes, or a `hold()` that was never released). Raise `--hold-timeout` or fix the hold.
+- **The sketch threw an error**: renders stop on uncaught errors by default; `--keep-going` ignores them.
+- **Missing fonts**: the image ships DejaVu, Liberation and Noto Color Emoji. Load anything else with `@font-face`/`loadFont()` from the sketch folder.
+- `ARTKIT_DEBUG=1` prints stack traces and what the clock is waiting on.
+
+## Layout
+
+```
+Dockerfile, scripts/artkit      image + host wrapper
+bin/artkit.js, src/             CLI (config, page builder + esbuild, server, renderer, ffmpeg, preview)
+runtime/clock.js                virtual clock injected into the page
+runtime/artkit.js               the artkit API, seeded random, p5 hooks
+examples/                       templates for `artkit init`
+```
+
+Running it without Docker also works: Node 20+, `npm install`, ffmpeg on the PATH, and `CHROME_PATH` pointing at Chrome. Then `node bin/artkit.js …`.

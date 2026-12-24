@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Runs artkit in Docker against the current folder.
+#   artkit render flow.js -d 10
+#   artkit preview flow.js            -> http://localhost:5173
+# Env: ARTKIT_IMAGE (default artkit), ARTKIT_PORT (host port for preview, default 5173)
+set -euo pipefail
+
+image="${ARTKIT_IMAGE:-artkit}"
+port="${ARTKIT_PORT:-5173}"
+
+args=(--rm -v "$PWD":/work -w /work --user "$(id -u):$(id -g)")
+# A TTY gives live progress and lets Ctrl-C stop a render cleanly.
+if [ -t 0 ] && [ -t 1 ]; then args+=(-it); fi
+if [ "${1:-}" = "preview" ]; then
+  args+=(-p "127.0.0.1:${port}:5173" -e "ARTKIT_PUBLIC_PORT=${port}")
+fi
+
+exec docker run "${args[@]}" "$image" "$@"

@@ -178,6 +178,6 @@ export async function preview({ sketchPath, root, cwd, configFile, flags, port, 
     broadcast('reload');
   }, 400);
 
-  log(`preview on http://localhost:${actual}  (Ctrl-C to stop)`);
+  log(`preview on http://localhost:${process.env.ARTKIT_PUBLIC_PORT || actual}  (Ctrl-C to stop)`);
   return { origin };
 }
