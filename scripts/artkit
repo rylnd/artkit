@@ -2,7 +2,9 @@
 # Runs artkit in Docker against the current folder.
 #   artkit render flow.js -d 10
 #   artkit preview flow.js            -> http://localhost:5173
-# Env: ARTKIT_IMAGE (default artkit), ARTKIT_PORT (host port for preview, default 5173)
+#   artkit capture flow.js            -> a new entry, committed in your sketchbook repo
+# Env: ARTKIT_IMAGE (default artkit), ARTKIT_PORT (host port for preview, default 5173),
+#      ARTKIT_SKETCHBOOK (the sketchbook repo for capture; --sketchbook overrides it)
 set -euo pipefail
 
 image="${ARTKIT_IMAGE:-artkit}"
@@ -14,5 +16,46 @@ if [ -t 0 ] && [ -t 1 ]; then args+=(-it); fi
 if [ "${1:-}" = "preview" ]; then
   args+=(-p "127.0.0.1:${port}:5173" -e "ARTKIT_PUBLIC_PORT=${port}")
 fi
+if [ "${1:-}" != "capture" ]; then
+  exec docker run "${args[@]}" "$image" "$@"
+fi
 
-exec docker run "${args[@]}" "$image" "$@"
+# capture: mount the sketchbook, let artkit write the entry, then commit it here on
+# the host so the commit uses your own git identity and settings.
+sketchbook="${ARTKIT_SKETCHBOOK:-}"
+pass=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sketchbook) sketchbook="${2:?--sketchbook needs a folder}"; shift 2 ;;
+    --sketchbook=*) sketchbook="${1#--sketchbook=}"; shift ;;
+    *) pass+=("$1"); shift ;;
+  esac
+done
+if [ -z "$sketchbook" ]; then
+  echo "artkit capture: set ARTKIT_SKETCHBOOK or pass --sketchbook <folder>" >&2
+  exit 2
+fi
+if ! sketchbook="$(cd "$sketchbook" 2>/dev/null && pwd)"; then
+  echo "artkit capture: no such folder: $sketchbook" >&2
+  exit 2
+fi
+if ! git -C "$sketchbook" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "artkit capture: $sketchbook isn't a git repo; create it with: git init \"$sketchbook\"" >&2
+  exit 2
+fi
+
+args+=(-v "$sketchbook":/sketchbook -e ARTKIT_SKETCHBOOK=/sketchbook -e ARTKIT_WRAPPER=1 -e "ARTKIT_TODAY=$(date +%F)")
+docker run "${args[@]}" "$image" "${pass[@]}"
+
+pending="$sketchbook/.artkit-capture"
+[ -d "$pending" ] || exit 0
+cd "$sketchbook"
+backdate="$(cat .artkit-capture/date)"
+git add --pathspec-from-file=.artkit-capture/paths
+if [ -n "$backdate" ]; then
+  GIT_AUTHOR_DATE="$backdate" GIT_COMMITTER_DATE="$backdate" git commit -q -F .artkit-capture/message
+else
+  git commit -q -F .artkit-capture/message
+fi
+rm -r .artkit-capture
+git log -1 --format='committed %h %s'

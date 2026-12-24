@@ -142,6 +142,30 @@ Other knobs: `--quality` (jpg/webp, default 92), `--crf` (mp4 18 / webm 30, lowe
 
 `artkit render --help` lists everything.
 
+## Keeping a sketchbook
+
+`artkit capture` renders a sketch just like `artkit render`, then files everything needed to make that exact piece again as a new entry in a separate git repo (your sketchbook) and commits it.
+
+```sh
+git init ~/code/github/artkit-sketchbook               # once
+export ARTKIT_SKETCHBOOK=~/code/github/artkit-sketchbook  # e.g. in your shell profile
+artkit capture flow.js --seed 42 --title "Ember flow" --message "Slower drift, warmer palette"
+```
+
+Each entry is a folder named `<date>-<title>` holding:
+
+- the sketch and every local file the page loaded while rendering (shared helpers, images, data), at the same relative paths, so references like `../common/helpers.js` keep working
+- `artkit.json`, the recipe: the settings, seed and library list that render used. `artkit render <entry>/artkit.json` renders the piece again
+- `preview.png`: the still itself, or one frame of an animation (the last, or the one at `--poster <seconds>`)
+- `package.json`, if the sketch imports npm packages, pinned to the versions used. Run `artkit add` in the entry to install them
+- a `README.md` with the preview, seed, size and versions
+
+The sketchbook's own `README.md` keeps a newest-first index of entries. Videos and other render outputs stay in `out/` and don't go into the sketchbook.
+
+The wrapper makes the commit on your machine, so it uses your own git identity and settings. The message is `--message`, or one made from the title, seed and size. `--date YYYY-MM-DD` files an entry under an earlier date and dates its commit to match, for adding older work.
+
+Built-in libraries are recorded by version, and rendering a recipe on an artkit that ships different versions prints a warning. Libraries loaded from URLs are recorded but not copied. Without the wrapper, mount the sketchbook into the container yourself, and artkit prints the git command to commit the entry.
+
 ## How time works
 
 During a render, `requestAnimationFrame`, `performance.now`, `Date`, `setTimeout` and `setInterval` are all virtual: each frame, artkit advances the clock by exactly `1000/fps` ms, runs due timers and animation-frame callbacks, waits for them to settle, and only then takes the screenshot. That's why output is frame-exact and deterministic. Some things follow from it:
@@ -166,7 +190,7 @@ During a render, `requestAnimationFrame`, `performance.now`, `Date`, `setTimeout
 ```
 Dockerfile, scripts/artkit      image + host wrapper
 scripts/publish                 multi-arch build and push to Docker Hub
-bin/artkit.js, src/             CLI (config, page builder + esbuild, server, renderer, ffmpeg, preview)
+bin/artkit.js, src/             CLI (config, page builder + esbuild, server, renderer, ffmpeg, preview, capture)
 runtime/clock.js                virtual clock injected into the page
 runtime/artkit.js               the artkit API, seeded random, p5 hooks
 examples/                       templates for `artkit init`

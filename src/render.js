@@ -45,7 +45,12 @@ class Progress {
   }
 }
 
-export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = false, signal }) {
+/**
+ * keep: for artkit capture, { poster: seconds | null }. The result then also
+ * carries a PNG preview (the still itself, the frame at `poster`, or the last
+ * frame) and the project files the page loaded.
+ */
+export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = false, signal, keep = null }) {
   const started = Date.now();
   const note = quiet ? () => {} : log; // informational lines; warnings always use log
   const built = await buildPage({ sketchPath, source, cfg, root });
@@ -56,7 +61,9 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
       ` · seed ${cfg.seed}`,
   );
 
-  const { server, origin } = await startServer({ root, state: built });
+  const served = new Set();
+  const { server, origin } = await startServer({ root, state: built, onServe: (f) => served.add(f) });
+  let preview = null;
   const browser = await launchBrowser();
   const progress = new Progress(!quiet);
   let sink = null;
@@ -268,6 +275,7 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
         await tick();
         await sink.write(await capture(frameFormat, frameFormat === 'jpg' && isVideo ? 95 : undefined));
         count++;
+        if (keep?.poster != null && !preview && status.time >= keep.poster - 1e-9) preview = await grab('png');
         const rate = count / ((Date.now() - t0) / 1000);
         progress.update(`frame ${count}/${total} · ${rate.toFixed(1)} fps · eta ${Math.ceil((total - count) / rate)}s`);
         if (status.done) {
@@ -306,7 +314,9 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
         const pdf = await page.pdf({ width: `${cfg.width}px`, height: `${cfg.height}px`, printBackground: !transparent, pageRanges: '1' });
         writeFile(output, pdf);
       } else {
-        writeFile(output, await capture(cfg.format));
+        const data = await capture(cfg.format);
+        writeFile(output, data);
+        if (keep && cfg.format === 'png') preview = data;
       }
       count = 1;
       note(`captured at ${reason}`);
@@ -347,7 +357,9 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
       }
     }
     progress.clear();
-    return { output, count, seconds: (Date.now() - started) / 1000, info };
+    // The page still shows the final frame: use it unless a poster was taken.
+    if (keep && !preview) preview = await grab('png');
+    return { output, count, seconds: (Date.now() - started) / 1000, info, preview, served: [...served], sources: built.sources };
   } catch (err) {
     progress.clear();
     if (err.interrupted && sink && sink.count > 0) {

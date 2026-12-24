@@ -75,6 +75,8 @@ export function parseParamValue(v) {
 /** Normalizes one layer of options (header, config file or CLI flags). */
 function normalize(layer) {
   const out = { ...layer };
+  delete out.sketch; // recipes from artkit capture name their sketch
+  delete out.capture; // and record versions, checked by the CLI
   if (out.size != null) {
     Object.assign(out, parseSize(out.size));
     delete out.size;
@@ -130,7 +132,8 @@ export function resolveConfig({ sketchPath, source, configFile, flags }) {
   cfg.seed = cfg.seed == null ? String(Math.floor(Math.random() * 1e9)) : String(cfg.seed);
 
   validate(cfg);
-  return { cfg, configFile: file };
+  const captured = layers.map((l) => l?.capture).filter(Boolean).at(-1) ?? null;
+  return { cfg, configFile: file, captured };
 }
 
 function validate(cfg) {

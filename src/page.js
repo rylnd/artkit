@@ -61,11 +61,11 @@ export function detectLibs(source) {
  */
 export function resolveLib(spec, { sketchDir, root }) {
   if (/^https?:\/\//.test(spec)) return { spec, url: spec };
-  if (BUILTIN_LIBS[spec]) return { spec, file: BUILTIN_LIBS[spec].file };
+  if (BUILTIN_LIBS[spec]) return { spec, file: BUILTIN_LIBS[spec].file, builtin: spec, version: BUILTIN_LIBS[spec].version };
   if (/^(\.{1,2}\/|\/)/.test(spec) || /\.m?js$/.test(spec)) {
     const candidates = [path.resolve(sketchDir, spec), path.resolve(root, spec)];
     const hit = candidates.find((p) => fs.existsSync(p));
-    if (hit) return { spec, file: hit };
+    if (hit) return { spec, file: hit, local: true };
     if (/^(\.{1,2}\/|\/)/.test(spec)) throw new Error(`lib "${spec}" not found`);
   }
   // npm package, optionally with a subpath: "three", "simplex-noise/dist/esm/simplex-noise.js"
@@ -76,19 +76,35 @@ export function resolveLib(spec, { sketchDir, root }) {
     const pkgDir = path.join(dir, name);
     const pkgJson = path.join(pkgDir, 'package.json');
     if (!fs.existsSync(pkgJson)) continue;
+    const pkg = JSON.parse(fs.readFileSync(pkgJson, 'utf8'));
+    const found = { spec, package: name, version: pkg.version };
     if (sub) {
       const f = path.join(pkgDir, sub);
-      if (fs.existsSync(f)) return { spec, file: f };
+      if (fs.existsSync(f)) return { ...found, file: f };
       throw new Error(`lib "${spec}": ${sub} not found in ${name}`);
     }
-    const pkg = JSON.parse(fs.readFileSync(pkgJson, 'utf8'));
     const entry = [pkg.unpkg, pkg.jsdelivr, typeof pkg.browser === 'string' ? pkg.browser : null, pkg.main, 'index.js'].find(
       (e) => typeof e === 'string' && fs.existsSync(path.join(pkgDir, e)),
     );
-    if (entry) return { spec, file: path.join(pkgDir, entry) };
+    if (entry) return { ...found, file: path.join(pkgDir, entry) };
     throw new Error(`lib "${spec}": couldn't find a browser build in ${name}; name the file, e.g. ${name}/dist/${name}.min.js`);
   }
   throw new Error(`lib "${spec}" isn't installed. Run \`artkit add ${name}\` or use a full https:// URL.`);
+}
+
+/** The npm package a file belongs to: { name, version, builtin }, or null. */
+export function packageOf(file) {
+  const marker = `${path.sep}node_modules${path.sep}`;
+  const i = file.lastIndexOf(marker);
+  if (i < 0) return null;
+  const rest = file.slice(i + marker.length).split(path.sep);
+  const name = rest[0].startsWith('@') ? rest.slice(0, 2).join('/') : rest[0];
+  const dir = file.slice(0, i + marker.length) + name;
+  let version = '?';
+  try {
+    version = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version;
+  } catch {}
+  return { name, version, builtin: dir.startsWith(OWN_MODULES + path.sep) };
 }
 
 const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -164,7 +180,9 @@ export async function bundleSketch(file, { sketchDir, root }, p5State = {}) {
 
 /**
  * Prepares everything needed to serve a sketch.
- * Returns { html, bundle, libFiles, urlPath, watchFiles, info }.
+ * Returns { html, bundle, libFiles, urlPath, watchFiles, sources, info }.
+ * sources lists what the sketch is made of, for artkit capture: local files,
+ * built-in library versions, installed npm packages and remote URLs.
  */
 export async function buildPage({ sketchPath, source, cfg, root, preview = false }) {
   const sketchDir = path.dirname(sketchPath);
@@ -239,15 +257,32 @@ ${sketchTag}
   const watchFiles = [sketchPath, ...resolved.filter((l) => l.file && !l.file.startsWith(OWN_MODULES)).map((l) => l.file)];
   if (bundle) watchFiles.push(...bundle.inputs.filter((f) => !f.includes('node_modules') && !f.includes(':')).map((f) => path.resolve(root, f)));
 
+  const sources = { files: new Set([sketchPath]), builtins: {}, packages: {}, urls: [] };
+  for (const lib of resolved) {
+    if (lib.url) sources.urls.push(lib.url);
+    else if (lib.builtin) sources.builtins[lib.builtin] = lib.version;
+    else if (lib.package) sources.packages[lib.package] = lib.version;
+    else sources.files.add(lib.file);
+  }
+  for (const input of bundle?.inputs || []) {
+    if (input.includes(':')) continue; // esbuild plugin namespaces, not files
+    const file = path.resolve(root, input);
+    const pkg = packageOf(file);
+    if (pkg) (pkg.builtin ? sources.builtins : sources.packages)[pkg.name] = pkg.version;
+    else sources.files.add(file);
+  }
+
   return {
     html,
     bundle: bundle?.code ?? null,
     libFiles,
     urlPath: baseUrl + PAGE_NAME,
     watchFiles: [...new Set(watchFiles)],
+    sources: { ...sources, files: [...sources.files] },
     info: {
       kind: isHtml ? 'html' : isModule ? 'module' : 'script',
       libs: resolved.map((l) => l.spec),
+      resolvedLibs: resolved,
       autoLibs: auto,
     },
   };

@@ -47,16 +47,19 @@ const RUNTIME_FILES = {
 /**
  * state: { html, bundle, libFiles: Map<urlPath, file>, urlPath }, mutable so
  * preview can swap in a rebuilt page. extraRoutes(req, res, url) may handle a
- * request and return true.
+ * request and return true. onServe(file) is told about every project file
+ * served from root.
  */
-export function startServer({ root, state, host = '127.0.0.1', port = 0, extraRoutes }) {
+export function startServer({ root, state, host = '127.0.0.1', port = 0, extraRoutes, onServe }) {
   const send = (res, code, body, type = 'text/plain; charset=utf-8') => {
     res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
     res.end(body);
   };
-  const sendFile = (res, file) => {
+  // track: report the file to onServe (project files, for artkit capture).
+  const sendFile = (res, file, track = false) => {
     fs.stat(file, (err, st) => {
       if (err || !st.isFile()) return send(res, 404, 'not found');
+      if (track && onServe) onServe(file);
       res.writeHead(200, {
         'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
         'Content-Length': st.size,
@@ -90,7 +93,7 @@ export function startServer({ root, state, host = '127.0.0.1', port = 0, extraRo
     if (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*\.json$/.test(path.basename(file)) && !fs.existsSync(file)) {
       return send(res, 200, '{}', MIME['.json']);
     }
-    sendFile(res, file);
+    sendFile(res, file, true);
   });
 
   return new Promise((resolve, reject) => {

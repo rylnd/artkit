@@ -6,6 +6,7 @@ import { resolveConfig, parseParamValue } from './config.js';
 import { render } from './render.js';
 import { preview } from './preview.js';
 import { ARTKIT_ROOT, BUILTIN_LIBS } from './page.js';
+import { writeCapture, localDate, PENDING_DIR } from './capture.js';
 
 const VERSION = JSON.parse(fs.readFileSync(path.join(ARTKIT_ROOT, 'package.json'), 'utf8')).version;
 
@@ -13,12 +14,16 @@ const HELP = `artkit ${VERSION}: render JavaScript art (p5, d3, anything) in hea
 
 Usage
   artkit render <sketch> [options]    render a still, an animation or a frame series
+  artkit capture <sketch> [options]   render, then save its sources, settings and a
+                                      preview as a new entry in your sketchbook repo
   artkit preview <sketch> [--port N]  live preview in your browser, reloads on save
   artkit init <file> [--template T]   start a sketch from a template (no file: list templates)
-  artkit add <package...>             npm install libraries into this folder
+  artkit add [package...]             npm install libraries into this folder
+                                      (no names: install what package.json lists)
   artkit libs                         list available libraries
 
-A sketch is a .js/.ts file (plain script or ES module) or an .html page.
+A sketch is a .js/.ts file (plain script or ES module) or an .html page, or an
+artkit.json recipe from a sketchbook entry (renders that entry again).
 Options can also go in a /* @artkit { ... } */ header in the sketch, or in
 <sketch>.artkit.json next to it. Flags win over both.
 
@@ -60,6 +65,13 @@ Output
       --no-loop          gif: play once
       --fast             animated video: capture JPEG frames (about 1.5-2x faster,
                          near-lossless) instead of PNG
+
+Capture (artkit capture)
+      --sketchbook DIR   the sketchbook repo (default: $ARTKIT_SKETCHBOOK)
+      --title T          entry title (default: the sketch's name)
+      --message M        commit message (default: title, seed and size)
+      --poster S         animations: preview frame at S seconds (default: last frame)
+      --date YYYY-MM-DD  file the entry (and its commit) under this date
 
 Sketch
       --seed X           seed for Math.random / artkit.random (default: random)
@@ -119,6 +131,11 @@ const OPTIONS = {
   port: { type: 'string' },
   host: { type: 'string' },
   template: { type: 'string', short: 't' },
+  sketchbook: { type: 'string' },
+  title: { type: 'string' },
+  message: { type: 'string' },
+  poster: { type: 'string' },
+  date: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
 };
@@ -150,18 +167,43 @@ const log = (msg) => process.stderr.write(`${msg}\n`);
 
 function locate(sketch, cwd) {
   if (!sketch) throw new Error('Which sketch? e.g. artkit render sketch.js');
-  const sketchPath = path.resolve(cwd, sketch);
+  let sketchPath = path.resolve(cwd, sketch);
   if (!fs.existsSync(sketchPath)) throw new Error(`No such file: ${sketch}`);
-  const root = sketchPath.startsWith(cwd + path.sep) ? cwd : path.dirname(sketchPath);
-  return { sketchPath, root };
+  let configFile = null;
+  // A recipe (artkit.json from artkit capture) names its sketch.
+  if (sketchPath.endsWith('.json')) {
+    let recipe;
+    try {
+      recipe = JSON.parse(fs.readFileSync(sketchPath, 'utf8'));
+    } catch (err) {
+      throw new Error(`${sketch} isn't valid JSON: ${err.message}`);
+    }
+    if (!recipe.sketch) throw new Error(`${sketch} has no "sketch" field; pass the sketch and use --config for settings`);
+    configFile = sketchPath;
+    sketchPath = path.resolve(path.dirname(sketchPath), recipe.sketch);
+    if (!fs.existsSync(sketchPath)) throw new Error(`The recipe's sketch is missing: ${recipe.sketch}`);
+  }
+  const root = sketchPath.startsWith(cwd + path.sep) ? cwd : path.dirname(configFile || sketchPath);
+  return { sketchPath, root, configFile };
+}
+
+/** Warns when a recipe was captured with library versions this artkit doesn't have. */
+function checkVersions(captured) {
+  if (!captured?.builtins) return;
+  const now = Object.fromEntries(Object.entries(BUILTIN_LIBS).map(([k, l]) => [k, l.version]));
+  for (const [name, version] of Object.entries(captured.builtins)) {
+    if (now[name] && now[name] !== version) log(`warning: captured with ${name} ${version}; this artkit has ${now[name]}, so the result may differ`);
+  }
 }
 
 const fmtBytes = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`);
 
-async function cmdRender(args, v, cwd) {
-  const { sketchPath, root } = locate(args[0], cwd);
+async function cmdRender(args, v, cwd, keep = null) {
+  const located = locate(args[0], cwd);
+  const { sketchPath, root } = located;
   const source = fs.readFileSync(sketchPath, 'utf8');
-  const { cfg } = resolveConfig({ sketchPath, source, configFile: v.config, flags: flagsToConfig(v) });
+  const { cfg, captured } = resolveConfig({ sketchPath, source, configFile: v.config || located.configFile, flags: flagsToConfig(v) });
+  checkVersions(captured);
 
   const controller = new AbortController();
   let interrupts = 0;
@@ -172,7 +214,7 @@ async function cmdRender(args, v, cwd) {
   });
   process.on('SIGTERM', () => process.exit(143));
 
-  const result = await render({ sketchPath, source, cfg, root, cwd, log, quiet: v.quiet, signal: controller.signal });
+  const result = await render({ sketchPath, source, cfg, root, cwd, log, quiet: v.quiet, signal: controller.signal, keep });
   const rel = path.relative(cwd, result.output) || result.output;
   const st = fs.statSync(result.output);
   const what =
@@ -182,8 +224,30 @@ async function cmdRender(args, v, cwd) {
         (cfg.mode === 'animated' ? ` @ ${cfg.fps} fps` : '');
   const size = st.isFile() ? `, ${fmtBytes(st.size)}` : '';
   console.log(`✓ ${rel}${st.isDirectory() ? '/' : ''}  (${what}${size}) in ${result.seconds.toFixed(1)}s`);
-  if (!v.quiet && !v.seed && !/@artkit[\s\S]*seed/.test(source)) {
+  if (!keep && !v.quiet && !v.seed && !/@artkit[\s\S]*seed/.test(source) && !located.configFile) {
     log(`  same piece again: --seed ${cfg.seed}`);
+  }
+  return { result, cfg, sketchPath, root };
+}
+
+async function cmdCapture(args, v, cwd) {
+  const bookArg = v.sketchbook || process.env.ARTKIT_SKETCHBOOK;
+  if (!bookArg) throw new Error('Which sketchbook? Pass --sketchbook <folder> or set ARTKIT_SKETCHBOOK to your sketchbook repo.');
+  const sketchbook = path.resolve(cwd, bookArg);
+  if (!fs.existsSync(path.join(sketchbook, '.git'))) throw new Error(`${bookArg} isn't a git repo. Create it with: git init ${bookArg}`);
+  if (fs.existsSync(path.join(sketchbook, PENDING_DIR))) {
+    throw new Error(`${path.join(bookArg, PENDING_DIR)} is left over from a capture that wasn't committed. Commit or remove it first.`);
+  }
+  if (v.date && !/^\d{4}-\d{2}-\d{2}$/.test(v.date)) throw new Error('--date expects YYYY-MM-DD');
+  const poster = v.poster != null ? Number(v.poster) : null;
+  if (poster != null && !(poster >= 0)) throw new Error('--poster expects seconds, e.g. --poster 3.5');
+
+  const { result, cfg, sketchPath, root } = await cmdRender(args, v, cwd, { poster });
+  const date = v.date || process.env.ARTKIT_TODAY || localDate();
+  const c = writeCapture({ sketchbook, date, title: v.title, message: v.message, backdate: !!v.date, sketchPath, root, cwd, cfg, result, log });
+  console.log(`✓ sketchbook entry ${c.entry}/  (${c.files.length} source file${c.files.length === 1 ? '' : 's'}, recipe, preview)`);
+  if (!process.env.ARTKIT_WRAPPER) {
+    log(`  commit it from the sketchbook folder with:\n    git add --pathspec-from-file=${PENDING_DIR}/paths && git commit -F ${PENDING_DIR}/message && rm -r ${PENDING_DIR}`);
   }
 }
 
@@ -203,10 +267,13 @@ async function cmdPreview(args, v, cwd) {
 }
 
 function cmdAdd(args, cwd) {
-  if (!args.length) throw new Error('Which packages? e.g. artkit add three simplex-noise');
   const pkgJson = path.join(cwd, 'package.json');
+  if (!args.length && !fs.existsSync(pkgJson)) throw new Error('Which packages? e.g. artkit add three simplex-noise');
   if (!fs.existsSync(pkgJson)) fs.writeFileSync(pkgJson, JSON.stringify({ private: true, type: 'module', dependencies: {} }, null, 2) + '\n');
-  const r = spawnSync('npm', ['install', '--no-audit', '--no-fund', ...args], { cwd, stdio: 'inherit' });
+  // No packages named: install what package.json lists (e.g. in a sketchbook entry,
+  // whose package.json pins exact versions), without writing a lock file.
+  const npmArgs = args.length ? args : ['--no-package-lock'];
+  const r = spawnSync('npm', ['install', '--no-audit', '--no-fund', ...npmArgs], { cwd, stdio: 'inherit' });
   if (r.status !== 0) throw new Error('npm install failed');
   log(`\nimport them in an ES-module sketch (import * as THREE from "three"),\nor load a browser build in a plain script with --lib <package>.`);
 }
@@ -279,13 +346,14 @@ export async function main(argv) {
     console.log(HELP);
     return 0;
   }
-  if (!['render', 'preview', 'add', 'init', 'libs'].includes(cmd)) {
+  if (!['render', 'capture', 'preview', 'add', 'init', 'libs'].includes(cmd)) {
     // `artkit sketch.js ...` is shorthand for render
     args = [cmd, ...args];
     cmd = 'render';
   }
   try {
     if (cmd === 'render') await cmdRender(args, v, cwd);
+    else if (cmd === 'capture') await cmdCapture(args, v, cwd);
     else if (cmd === 'preview') await cmdPreview(args, v, cwd);
     else if (cmd === 'add') cmdAdd(args, cwd);
     else if (cmd === 'init') cmdInit(args, v, cwd);
