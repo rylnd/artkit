@@ -44,8 +44,12 @@ const RUNTIME_FILES = {
   '/__artkit/clock.js': path.join(ARTKIT_ROOT, 'runtime/clock.js'),
 };
 
-/** state: { html, bundle, libFiles: Map<urlPath, file>, urlPath } */
-export function startServer({ root, state, host = '127.0.0.1', port = 0 }) {
+/**
+ * state: { html, bundle, libFiles: Map<urlPath, file>, urlPath }, mutable so
+ * preview can swap in a rebuilt page. extraRoutes(req, res, url) may handle a
+ * request and return true.
+ */
+export function startServer({ root, state, host = '127.0.0.1', port = 0, extraRoutes }) {
   const send = (res, code, body, type = 'text/plain; charset=utf-8') => {
     res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
     res.end(body);
@@ -71,6 +75,7 @@ export function startServer({ root, state, host = '127.0.0.1', port = 0 }) {
       return send(res, 400, 'bad request');
     }
     const p = decodeURIComponent(url.pathname);
+    if (extraRoutes && extraRoutes(req, res, url)) return;
     if (p === state.urlPath) return send(res, 200, state.html, MIME['.html']);
     if (p === '/__artkit/bundle.js' && state.bundle != null) return send(res, 200, state.bundle, MIME['.js']);
     if (RUNTIME_FILES[p]) return sendFile(res, RUNTIME_FILES[p]);

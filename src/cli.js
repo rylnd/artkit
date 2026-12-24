@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { resolveConfig, parseParamValue } from './config.js';
 import { render } from './render.js';
+import { preview } from './preview.js';
 import { ARTKIT_ROOT, BUILTIN_LIBS } from './page.js';
 
 const VERSION = JSON.parse(fs.readFileSync(path.join(ARTKIT_ROOT, 'package.json'), 'utf8')).version;
@@ -12,6 +13,8 @@ const HELP = `artkit ${VERSION}: render JavaScript art (p5, d3, anything) in hea
 
 Usage
   artkit render <sketch> [options]    render a still, an animation or a frame series
+  artkit preview <sketch> [--port N]  live preview in your browser, reloads on save
+  artkit init <file> [--template T]   start a sketch from a template (no file: list templates)
   artkit add <package...>             npm install libraries into this folder
   artkit libs                         list available libraries
 
@@ -113,6 +116,9 @@ const OPTIONS = {
   fast: { type: 'boolean' },
   config: { type: 'string', short: 'c' },
   quiet: { type: 'boolean', short: 'q' },
+  port: { type: 'string' },
+  host: { type: 'string' },
+  template: { type: 'string', short: 't' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
 };
@@ -181,6 +187,21 @@ async function cmdRender(args, v, cwd) {
   }
 }
 
+async function cmdPreview(args, v, cwd) {
+  const { sketchPath, root } = locate(args[0], cwd);
+  await preview({
+    sketchPath,
+    root,
+    cwd,
+    configFile: v.config,
+    flags: flagsToConfig(v),
+    port: Number(v.port || process.env.ARTKIT_PORT || 5173),
+    host: v.host || process.env.ARTKIT_HOST || '127.0.0.1',
+    log,
+  });
+  await new Promise(() => {});
+}
+
 function cmdAdd(args, cwd) {
   if (!args.length) throw new Error('Which packages? e.g. artkit add three simplex-noise');
   const pkgJson = path.join(cwd, 'package.json');
@@ -188,6 +209,35 @@ function cmdAdd(args, cwd) {
   const r = spawnSync('npm', ['install', '--no-audit', '--no-fund', ...args], { cwd, stdio: 'inherit' });
   if (r.status !== 0) throw new Error('npm install failed');
   log(`\nimport them in an ES-module sketch (import * as THREE from "three"),\nor load a browser build in a plain script with --lib <package>.`);
+}
+
+function templates() {
+  const dir = path.join(ARTKIT_ROOT, 'examples');
+  return fs
+    .readdirSync(dir)
+    .filter((f) => /\.(js|ts|html)$/.test(f))
+    .map((f) => {
+      const src = fs.readFileSync(path.join(dir, f), 'utf8');
+      const desc = (src.match(/^\/\/\s*(.+)$/m) || [])[1] || '';
+      return { name: f.replace(/\.[^.]+$/, ''), file: path.join(dir, f), ext: path.extname(f), desc };
+    });
+}
+
+function cmdInit(args, v, cwd) {
+  const list = templates();
+  if (!args[0]) {
+    console.log('Templates (artkit init <file> --template <name>):\n');
+    for (const t of list) console.log(`  ${t.name.padEnd(18)} ${t.desc}`);
+    return;
+  }
+  const t = list.find((x) => x.name === (v.template || 'p5-flowfield'));
+  if (!t) throw new Error(`No template "${v.template}". Run artkit init to list them.`);
+  let dest = path.resolve(cwd, args[0]);
+  if (!path.extname(dest)) dest += t.ext;
+  if (fs.existsSync(dest)) throw new Error(`${path.relative(cwd, dest)} already exists`);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.copyFileSync(t.file, dest);
+  console.log(`created ${path.relative(cwd, dest)} from ${t.name}\n  preview: artkit preview ${path.relative(cwd, dest)}\n  render:  artkit render ${path.relative(cwd, dest)}`);
 }
 
 function cmdLibs(cwd) {
@@ -229,14 +279,16 @@ export async function main(argv) {
     console.log(HELP);
     return 0;
   }
-  if (!['render', 'add', 'libs'].includes(cmd)) {
+  if (!['render', 'preview', 'add', 'init', 'libs'].includes(cmd)) {
     // `artkit sketch.js ...` is shorthand for render
     args = [cmd, ...args];
     cmd = 'render';
   }
   try {
     if (cmd === 'render') await cmdRender(args, v, cwd);
+    else if (cmd === 'preview') await cmdPreview(args, v, cwd);
     else if (cmd === 'add') cmdAdd(args, cwd);
+    else if (cmd === 'init') cmdInit(args, v, cwd);
     else if (cmd === 'libs') cmdLibs(cwd);
     return 0;
   } catch (err) {

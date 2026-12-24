@@ -139,6 +139,7 @@ export async function bundleSketch(file, { sketchDir, root }, p5State = {}) {
       platform: 'browser',
       target: 'es2022',
       sourcemap: 'inline',
+      metafile: true,
       absWorkingDir: root,
       nodePaths: moduleDirs(sketchDir, root),
       external: ['http://*', 'https://*'],
@@ -146,7 +147,7 @@ export async function bundleSketch(file, { sketchDir, root }, p5State = {}) {
       plugins: [p5Plugin(p5State)],
       logLevel: 'silent',
     });
-    return { code: result.outputFiles[0].text, usedGlobalP5: !!p5State.usedGlobalP5 };
+    return { code: result.outputFiles[0].text, inputs: Object.keys(result.metafile?.inputs || {}), usedGlobalP5: !!p5State.usedGlobalP5 };
   } catch (err) {
     const msgs = (err.errors || []).map((e) => {
       const loc = e.location ? `${e.location.file}:${e.location.line}:${e.location.column}: ` : '';
@@ -163,9 +164,9 @@ export async function bundleSketch(file, { sketchDir, root }, p5State = {}) {
 
 /**
  * Prepares everything needed to serve a sketch.
- * Returns { html, bundle, libFiles, urlPath, info }.
+ * Returns { html, bundle, libFiles, urlPath, watchFiles, info }.
  */
-export async function buildPage({ sketchPath, source, cfg, root }) {
+export async function buildPage({ sketchPath, source, cfg, root, preview = false }) {
   const sketchDir = path.dirname(sketchPath);
   const relDir = path.relative(root, sketchDir).split(path.sep).join('/');
   const baseUrl = '/' + (relDir ? relDir + '/' : '');
@@ -199,7 +200,7 @@ export async function buildPage({ sketchPath, source, cfg, root }) {
     return `<script src="${urlPath}"></script>`;
   });
 
-  const config = pageConfig(cfg);
+  const config = pageConfig(cfg, { preview });
   const head = [
     `<script>window.__ARTKIT_CONFIG__ = ${jsonForScript(config)};</script>`,
     `<script src="/__artkit/runtime.js"></script>`,
@@ -235,11 +236,15 @@ ${sketchTag}
 `;
   }
 
+  const watchFiles = [sketchPath, ...resolved.filter((l) => l.file && !l.file.startsWith(OWN_MODULES)).map((l) => l.file)];
+  if (bundle) watchFiles.push(...bundle.inputs.filter((f) => !f.includes('node_modules') && !f.includes(':')).map((f) => path.resolve(root, f)));
+
   return {
     html,
     bundle: bundle?.code ?? null,
     libFiles,
     urlPath: baseUrl + PAGE_NAME,
+    watchFiles: [...new Set(watchFiles)],
     info: {
       kind: isHtml ? 'html' : isModule ? 'module' : 'script',
       libs: resolved.map((l) => l.spec),

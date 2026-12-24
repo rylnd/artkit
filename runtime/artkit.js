@@ -1,10 +1,20 @@
-// The `artkit` API available to every sketch.
+// The `artkit` API available to every sketch, in both render and preview.
 // Loaded as the first script on the page, before any library.
 (() => {
   if (window.artkit) return;
 
   const cfg = Object.assign({ params: {} }, window.__ARTKIT_CONFIG__ || {});
+  const query = new URLSearchParams(location.search);
+  const parseValue = (v) => {
+    try {
+      return JSON.parse(v);
+    } catch {
+      return v;
+    }
+  };
   const params = { ...(cfg.params || {}) };
+  if (query.has('seed')) cfg.seed = query.get('seed');
+  for (const [k, v] of query) if (k.startsWith('p.')) params[k.slice(2)] = parseValue(v);
 
   // --- seeded randomness ----------------------------------------------------
   // Math.random is replaced with a seeded generator so a seed reproduces a piece
@@ -50,6 +60,9 @@
   const t0 = performance.now();
   const clockNow = () => (window.__artkitClock ? window.__artkitClock.now() : performance.now() - t0);
 
+  const preview = !!cfg.preview;
+  const log = (...a) => console.info('[artkit]', ...a);
+
   const artkit = {
     width: cfg.width,
     height: cfg.height,
@@ -61,11 +74,13 @@
     renderer: cfg.canvas === 'webgl' ? 'webgl' : 'p2d',
     seed,
     params,
+    preview,
+    rendering: !preview,
     /** Seconds of sketch time since the page started. */
     get time() {
       return clockNow() / 1000;
     },
-    /** Frames the renderer has stepped so far. */
+    /** Frames the renderer has stepped so far (0 in preview). */
     get frame() {
       return frame;
     },
@@ -78,10 +93,12 @@
     },
     /** custom mode: save the frame as it stands at the end of this tick. */
     capture(label) {
+      if (preview) return log('capture', label ?? '');
       captures.push(label == null ? null : String(label));
     },
     /** Finish: still mode captures now, animated/custom stop recording. */
     done() {
+      if (preview) return log('done');
       doneFlag = true;
     },
     /** Pause the clock until the returned function is called (async work). */
@@ -203,4 +220,11 @@
     return status();
   };
 
+  // Preview: forward errors to the preview shell so they show over the sketch.
+  if (preview && window.parent !== window) {
+    const send = (message) => window.parent.postMessage({ artkit: 'error', message }, '*');
+    window.addEventListener('error', (e) => send(e.message || String(e.error)));
+    window.addEventListener('unhandledrejection', (e) => send(String(e.reason?.stack || e.reason)));
+    log(`seed ${seed}`, params);
+  }
 })();
