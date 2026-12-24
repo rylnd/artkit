@@ -1,6 +1,6 @@
 {
   "name": "artkit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Render JavaScript generative art (p5, d3, anything) to stills, videos and frame series in headless Chromium.",
   "type": "module",
