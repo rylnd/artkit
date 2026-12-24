@@ -16,6 +16,28 @@ cp scripts/artkit /usr/local/bin/artkit        # optional wrapper: runs the imag
 
 The wrapper runs `docker run --rm -it -v "$PWD":/work --user $(id -u):$(id -g) artkit …`, and for `preview` it also publishes port 5173. Without the wrapper, run that command yourself. Sketches must live inside the folder you run it from, because that folder is the only one mounted.
 
+### Build and publish to Docker Hub
+
+The image is built for whichever architecture you build it on. To publish one image that runs on both Apple Silicon and Intel/AMD machines, build both platforms and push them together:
+
+```sh
+docker login                              # Docker Hub username + password or access token
+scripts/publish <your-dockerhub-user>     # pushes <user>/artkit:<package.json version> and :latest
+```
+
+That's a single `docker build --platform linux/amd64,linux/arm64 --tag … --push .`. The platform that doesn't match your machine is built under emulation, so the first run takes several minutes. Docker Desktop's default containerd image store supports multi-platform builds. If yours reports that the docker driver can't do them, create a builder once and run the script again:
+
+```sh
+docker buildx create --name artkit-builder --driver docker-container --use --bootstrap
+```
+
+The first push creates the repository on Docker Hub, so check its visibility there. To release a new version, bump `version` in package.json (or pass it as the second argument) and run the script again. To use the published image anywhere:
+
+```sh
+docker pull <user>/artkit
+ARTKIT_IMAGE=<user>/artkit artkit render flow.js     # with the wrapper script
+```
+
 ## Quick start
 
 ```sh
@@ -140,6 +162,7 @@ During a render, `requestAnimationFrame`, `performance.now`, `Date`, `setTimeout
 
 ```
 Dockerfile, scripts/artkit      image + host wrapper
+scripts/publish                 multi-arch build and push to Docker Hub
 bin/artkit.js, src/             CLI (config, page builder + esbuild, server, renderer, ffmpeg, preview)
 runtime/clock.js                virtual clock injected into the page
 runtime/artkit.js               the artkit API, seeded random, p5 hooks

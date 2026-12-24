@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Builds artkit for amd64 and arm64 and pushes both to Docker Hub as
+# <user>/artkit:<version> and <user>/artkit:latest. Run `docker login` first.
+#   scripts/publish <dockerhub-user> [version]
+set -euo pipefail
+
+user="${1:?usage: scripts/publish <dockerhub-user> [version]}"
+cd "$(dirname "$0")/.."
+version="${2:-$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' package.json | head -1)}"
+image="$user/artkit"
+
+echo "building $image:$version (linux/amd64, linux/arm64)"
+docker build \
+  --platform linux/amd64,linux/arm64 \
+  --tag "$image:$version" \
+  --tag "$image:latest" \
+  --push \
+  .
+docker buildx imagetools inspect "$image:$version"

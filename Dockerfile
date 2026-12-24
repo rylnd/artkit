@@ -3,6 +3,9 @@
 ARG NODE_VERSION=24
 FROM node:${NODE_VERSION}-trixie-slim
 
+LABEL org.opencontainers.image.title="artkit" \
+      org.opencontainers.image.description="Render JavaScript art (p5, d3, anything) to stills, videos and frame series in headless Chromium"
+
 # Debian's Chromium is used (not Puppeteer's download) because it exists for
 # arm64 too. tini reaps Chromium's child processes; ffmpeg encodes video.
 RUN apt-get update \
