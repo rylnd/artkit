@@ -1,5 +1,8 @@
 # artkit
 
+[![CI](https://github.com/rylnd/artkit/actions/workflows/ci.yml/badge.svg)](https://github.com/rylnd/artkit/actions/workflows/ci.yml)
+[![Docker Hub](https://img.shields.io/docker/v/rylnd/artkit?sort=semver&label=docker%20hub)](https://hub.docker.com/r/rylnd/artkit)
+
 A Docker image for making generative art in JavaScript. Write a sketch with p5.js, d3, three.js, plain canvas, or whatever you like, then preview it live or render it to a still, a video, or a series of frames in headless Chromium.
 
 - **Built in, offline:** p5.js 2.x (`p5`), p5.js 1.x (`p5@1`), d3 v7. Any other npm package is one `artkit add` away.
@@ -9,10 +12,15 @@ A Docker image for making generative art in JavaScript. Write a sketch with p5.j
 
 ## Setup
 
+The image is on Docker Hub as [`rylnd/artkit`](https://hub.docker.com/r/rylnd/artkit), for amd64 and arm64 (Apple Silicon):
+
 ```sh
-docker build -t artkit .                       # builds for your machine's architecture (Apple Silicon included)
+docker pull rylnd/artkit
 cp scripts/artkit /usr/local/bin/artkit        # optional wrapper: runs the image against the current folder
+export ARTKIT_IMAGE=rylnd/artkit               # tell the wrapper which image to use (its default is a local build, artkit)
 ```
+
+Or build it yourself from this repo, for your machine's architecture: `docker build -t artkit .`
 
 The wrapper runs `docker run --rm -it -v "$PWD":/work --user $(id -u):$(id -g) artkit …`, and for `preview` it also publishes port 5173. Without the wrapper, run that command yourself. Sketches must live inside the folder you run it from, because that folder is the only one mounted.
 
@@ -185,11 +193,26 @@ During a render, `requestAnimationFrame`, `performance.now`, `Date`, `setTimeout
 - `ARTKIT_DEBUG=1` prints stack traces and what the clock is waiting on.
 - **A render looks different from preview**: preview uses your own browser, while renders use the image's Chromium. Rebuilding with the full browser (see Setup) rules out the headless shell. `ARTKIT_HEADLESS=shell` or `=new` overrides which headless mode artkit picks for the binary at `CHROME_PATH`.
 
+## Tests
+
+```sh
+scripts/test                               # builds artkit:test, then runs everything against it
+ARTKIT_IMAGE=rylnd/artkit scripts/test     # or test an image you already have
+```
+
+That runs two suites:
+
+- `test/e2e.test.mjs`, inside the image: the real CLI renders small sketches in `test/fixtures/`, and the tests check what comes out. That covers sizes and `--scale`, exact seeds, the virtual clock's frame timing, mp4 and GIF frame counts, transparency, SVG export, both custom triggers, ES-module bundling, p5 1 `preload` and p5 2 async `setup`, sketch errors, capture plus re-rendering its recipe, and the preview server.
+- `test/wrapper.sh`, on your machine: `scripts/artkit capture` into a fresh sketchbook repo, checking the commit and that the entry renders the same again.
+
+`npm test` runs the first suite without Docker, against your own Chrome and ffmpeg (set `CHROME_PATH` if Chrome isn't in a standard place). CI runs `scripts/test` on GitHub Actions for every push to `main` and every pull request, on both amd64 and arm64.
+
 ## Layout
 
 ```
 Dockerfile, scripts/artkit      image + host wrapper
 scripts/publish                 multi-arch build and push to Docker Hub
+scripts/test, test/             end-to-end tests; .github/workflows/ci.yml runs them
 bin/artkit.js, src/             CLI (config, page builder + esbuild, server, renderer, ffmpeg, preview, capture)
 runtime/clock.js                virtual clock injected into the page
 runtime/artkit.js               the artkit API, seeded random, p5 hooks

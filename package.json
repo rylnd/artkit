@@ -4,8 +4,15 @@
   "private": true,
   "description": "Render JavaScript generative art (p5, d3, anything) to stills, videos and frame series in headless Chromium.",
   "type": "module",
-  "bin": { "artkit": "bin/artkit.js" },
-  "engines": { "node": ">=20" },
+  "bin": {
+    "artkit": "bin/artkit.js"
+  },
+  "scripts": {
+    "test": "node --test --test-reporter=spec test/e2e.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "d3": "^7.9.0",
     "esbuild": "^0.28.2",

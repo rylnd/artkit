@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Runs the end-to-end tests inside the artkit image, then the wrapper test on
+# the host (needs docker and git).
+#   scripts/test                       build artkit:test from this checkout, then test it
+#   ARTKIT_IMAGE=rylnd/artkit scripts/test   test an existing image instead
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+image="${ARTKIT_IMAGE:-}"
+if [ -z "$image" ]; then
+  image=artkit:test
+  docker build -t "$image" .
+fi
+
+echo "== end-to-end tests in $image"
+docker run --rm -v "$PWD/test":/tests:ro --entrypoint node "$image" \
+  --test --test-reporter=spec /tests/e2e.test.mjs
+
+echo "== wrapper"
+test/wrapper.sh "$image"
