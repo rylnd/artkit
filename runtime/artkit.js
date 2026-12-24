@@ -125,18 +125,13 @@
   Object.defineProperty(window, 'artkit', { value: artkit, enumerable: true });
 
   // --- p5 integration -------------------------------------------------------
-  // Holds the clock while p5 runs preload/setup (both can be async), and tracks
-  // instances so still mode can notice noLoop().
+  // Tracks p5 instances so the renderer can wait for setup (preload and async
+  // setup included) before recording, and notice noLoop() for stills. The
+  // clock keeps running meanwhile: setup may itself wait on a timer.
   const trackP5 = (inst) => {
     if (!inst || p5s.has(inst)) return;
     p5s.add(inst);
     inst.__artkitDraws = 0;
-    inst.__artkitRelease = artkit.hold('p5 setup');
-  };
-  const p5SetupDone = (inst) => {
-    if (!inst) return;
-    inst.__artkitRelease?.();
-    inst.__artkitRelease = null;
   };
   const p5Drew = (inst) => {
     if (!inst) return;
@@ -152,9 +147,6 @@
           lifecycles.presetup = function () {
             trackP5(this);
           };
-          lifecycles.postsetup = function () {
-            p5SetupDone(this);
-          };
           lifecycles.postdraw = function () {
             p5Drew(this);
           };
@@ -164,9 +156,6 @@
         const inst = (ctx) => (ctx === window ? P.instance : ctx);
         P.prototype.registerMethod('init', function () {
           trackP5(inst(this));
-        });
-        P.prototype.registerMethod('afterSetup', function () {
-          p5SetupDone(inst(this));
         });
         P.prototype.registerMethod('post', function () {
           p5Drew(inst(this));

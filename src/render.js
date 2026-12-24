@@ -252,12 +252,24 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
     const usesDone = /artkit\s*\.\s*done\s*\(/.test(source);
     const usesCapture = /artkit\s*\.\s*capture\s*\(/.test(source);
 
+    // p5 setup can take a while (preload, async setup, even awaiting a timer).
+    // Run the clock without recording until it's done, so animations start on
+    // their first real frame; p5 counts millis() and frames from setup's end.
+    const waitForP5Setup = async () => {
+      while (status.p5.count > 0 && !status.p5.setupDone) {
+        await tick();
+        if (sketchTime() >= cfg.timeout) throw new Error(`p5 setup hadn't finished after ${cfg.timeout}s of sketch time (see --timeout)`);
+        progress.update(`waiting for setup · t=${sketchTime().toFixed(1)}s`);
+      }
+    };
+
     // --- modes ---------------------------------------------------------------
     let output;
     let count = 0;
 
     if (cfg.mode === 'animated') {
       const total = cfg.frames ?? Math.max(1, Math.round(cfg.duration * cfg.fps));
+      await waitForP5Setup();
       const warmup = Math.round(cfg.start * cfg.fps);
       for (let i = 0; i < warmup; i++) {
         await tick();
@@ -322,7 +334,6 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
       note(`captured at ${reason}`);
     } else {
       // custom: frames on demand (artkit.capture()) or on a timer
-      const end = cfg.duration ?? cfg.timeout;
       const isVideo = VIDEO_FORMATS.includes(cfg.format);
       output = outputPath(cfg, sketchPath, cwd, isVideo ? 'file' : 'dir');
       sink = isVideo
@@ -331,7 +342,10 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
       if (cfg.trigger === 'manual' && !usesCapture) {
         log('note: trigger is manual but the sketch never calls artkit.capture(); nothing will be saved. Use --every N for a timer.');
       }
-      let next = cfg.start;
+      await waitForP5Setup();
+      const t0 = sketchTime();
+      const end = t0 + (cfg.duration ?? cfg.timeout);
+      let next = t0 + cfg.start;
       for (;;) {
         await tick();
         const t = sketchTime();
@@ -346,7 +360,7 @@ export async function render({ sketchPath, source, cfg, root, cwd, log, quiet = 
           await sink.write(await capture(isVideo ? 'png' : cfg.format), label);
           count++;
         }
-        progress.update(`t=${t.toFixed(1)}s/${end}s · ${count} captured`);
+        progress.update(`t=${t.toFixed(1)}s/${end.toFixed(1)}s · ${count} captured`);
         if (status.done || t >= end - 1e-9) break;
       }
       progress.clear();

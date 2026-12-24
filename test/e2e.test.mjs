@@ -130,6 +130,13 @@ test('loading holds the clock: p5 2 async setup and p5 1 preload draw the loaded
   }
 });
 
+test('p5 async setup may wait on a timer; recording starts with the first real frame', () => {
+  const dir = workdir();
+  const r = ok(artkit(dir, 'render', 'slow-setup.js', '--frames', '2', '-f', 'png', '-o', 'slow', '-q'));
+  // One draw per recorded frame, each already red: nothing was captured before setup finished.
+  assert.deepEqual(sketchLines(r.stderr, 'draw'), ['1 255,0,0,255', '2 255,0,0,255']);
+});
+
 test('errors in the sketch fail the render with the message', () => {
   const dir = workdir();
   const r = artkit(dir, 'render', 'throws.js', '-d', '1', '-q');

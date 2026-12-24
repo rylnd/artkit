@@ -118,7 +118,7 @@ Put defaults in a header comment (JSON5), or in `<sketch>.artkit.json` next to i
 | `artkit.time`, `artkit.frame` | sketch time in seconds, and frames stepped so far |
 | `artkit.capture(label?)` | custom mode: save this frame once it finishes drawing |
 | `artkit.done()` | still: capture now. animated/custom: stop |
-| `artkit.hold(label)` / `artkit.wait(promise)` | pause the clock during async work (e.g. a WASM init or a worker). Network requests and p5's `preload`/async `setup` already hold it automatically |
+| `artkit.hold(label)` / `artkit.wait(promise)` | pause the clock during async work (e.g. a WASM init or a worker); don't wait on a timer while holding, since timers run on the paused clock. Network requests already hold it, and renders wait for p5's `preload` and async `setup` before recording |
 | `artkit.preview` / `artkit.rendering` | which of the two you're in |
 
 ### Libraries
