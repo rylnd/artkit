@@ -132,9 +132,13 @@ export function writeCapture({ sketchbook, date, title, message, backdate, sketc
   // Recipe: the settings this render actually used, loadable with
   // `artkit render artkit.json`. Libraries are pinned (no auto-detection) and
   // local ones point at their copies relative to the sketch.
-  const libs = info.resolvedLibs.map((lib) =>
-    lib.local ? `./${posix(path.relative(path.dirname(sketchPath), lib.file))}` : lib.spec,
-  );
+  // Entries keep paths relative to the sketch, so a spec written relative to the
+  // sketch stays as written (matching its @artkit header); others are rewritten.
+  const libs = info.resolvedLibs.map((lib) => {
+    if (!lib.local || path.resolve(path.dirname(sketchPath), lib.spec) === lib.file) return lib.spec;
+    const rel = posix(path.relative(path.dirname(sketchPath), lib.file));
+    return rel.startsWith('.') ? rel : `./${rel}`;
+  });
   const recipe = { sketch: sketchRel };
   for (const k of [...KEYS.common, ...KEYS[cfg.mode]]) {
     const v = cfg[k];

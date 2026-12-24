@@ -209,7 +209,16 @@ export async function buildPage({ sketchPath, source, cfg, root, preview = false
     bundle = await bundleSketch(sketchPath, ctx, { globalP5: libs.some(isP5Lib) });
     if (bundle.usedGlobalP5 && !libs.some(isP5Lib)) libs.unshift('p5');
   }
-  const resolved = libs.map((spec) => resolveLib(spec, ctx));
+  // The same file can be named two ways (./a.js, a.js, ../x/a.js): load it once.
+  const seen = new Set();
+  const resolved = libs
+    .map((spec) => resolveLib(spec, ctx))
+    .filter((lib) => {
+      const key = lib.url || lib.file;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   const libFiles = new Map(); // url path -> file
   const libTags = resolved.map((lib, i) => {
     if (lib.url) return `<script src="${escapeHtml(lib.url)}"></script>`;
